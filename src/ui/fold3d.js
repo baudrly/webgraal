@@ -1,13 +1,13 @@
 import * as THREE from 'three';
 import { OrbitControls } from 'three/addons/controls/OrbitControls.js';
-import { EffectComposer } from 'three/addons/postprocessing/EffectComposer.js';
-import { RenderPass } from 'three/addons/postprocessing/RenderPass.js';
-import { UnrealBloomPass } from 'three/addons/postprocessing/UnrealBloomPass.js';
-import { OutputPass } from 'three/addons/postprocessing/OutputPass.js';
+import { Strands } from './strands.js';
+import { Rng } from '../core/rng.js';
 
-const LOOSE = new THREE.Color('#6f679c'), CELL = 2.4, BOND = 1, LINK = 3.2, TERRITORIES = 64, TERRITORY_MIN = 6;
+const PALETTE = ['#4de5cf', '#ff8295', '#a38aff', '#ffc463', '#4cbaff', '#ed86ed', '#a3df69', '#ff9262',
+  '#66dcff', '#f667b0', '#919fff', '#f2e783'].map(hex => new THREE.Color(hex));
+const LOOSE = new THREE.Color('#a79bd2'), CELL = 2.4, BOND = 1, LINK = 3.2, TERRITORIES = 64, TERRITORY_MIN = 6;
 
-/** Stable hue per scaffold, keyed by its smallest bead so the larger partner keeps its colour through a join. */
+/** Stable chromosome or contig hue for the scaffold ribbon. */
 export function hueColor(key, light = 0.62) { return new THREE.Color().setHSL((key * 0.61803398875) % 1, 0.78, light); }
 
 /**
@@ -19,91 +19,151 @@ export function hueColor(key, light = 0.62) { return new THREE.Color().setHSL((k
 export class Fold3D {
   constructor(host) {
     this.host = host; this.n = 0; this.still = matchMedia('(prefers-reduced-motion: reduce)').matches;
-    this.renderer = new THREE.WebGLRenderer({ antialias: true });
+    this.renderer = new THREE.WebGLRenderer({ antialias: true, alpha: true });
     this.renderer.setPixelRatio(Math.min(devicePixelRatio, 2));
     host.prepend(this.renderer.domElement);
-    this.scene = new THREE.Scene(); this.scene.background = new THREE.Color('#1b1638');
-    this.scene.fog = new THREE.FogExp2('#1b1638', 0.012);
+    this.scene = new THREE.Scene();
+    this.strands = new Strands(this.scene);
+    this.focus = -1;
+    this.paths = [];
     this.camera = new THREE.PerspectiveCamera(42, 1, 0.1, 2000);
     this.orbit = new OrbitControls(this.camera, this.renderer.domElement);
-    Object.assign(this.orbit, { enableDamping: true, autoRotate: !this.still, autoRotateSpeed: 0.6 });
-    this.composer = new EffectComposer(this.renderer);
-    this.composer.addPass(new RenderPass(this.scene, this.camera));
-    this.composer.addPass(this.bloom = new UnrealBloomPass(new THREE.Vector2(256, 256), 0.32, 0.5, 0.2));
-    this.composer.addPass(new OutputPass());
+    Object.assign(this.orbit, { enableDamping: true, autoRotate: !this.still, autoRotateSpeed: .42 });
+    this.orbit.addEventListener('start', () => { this.follow = false; });
+    this.key = host.querySelector('#foldKey');
+    this.key.onclick = event => {
+      const button = event.target.closest('button');
+      if (button) this.isolate(+button.value === this.focus ? -1 : +button.value);
+    };
+    this.select = host.querySelector('select');
+    this.select.onchange = () => this.isolate(Number(this.select.value));
+    const spin = host.querySelector('#foldSpin');
+    const syncSpin = () => spin.setAttribute('aria-pressed', String(this.orbit.autoRotate));
+    spin.onclick = () => { this.orbit.autoRotate = !this.orbit.autoRotate; syncSpin(); };
+    syncSpin();
+    host.querySelector('#foldFit').onclick = () => this.fit();
+    const expand = host.querySelector('#foldExpand');
+    expand.onclick = () => {
+      if (document.fullscreenElement) document.exitFullscreen();
+      else host.requestFullscreen();
+    };
+    expand.hidden = !document.fullscreenEnabled;
+    document.addEventListener('fullscreenchange', () => {
+      expand.title = expand.ariaLabel = document.fullscreenElement ? 'Exit full screen' : 'Full screen';
+    });
     new ResizeObserver(() => this.resize()).observe(host);
     this.resize();
   }
 
   resize() {
     const w = Math.max(64, this.host.clientWidth), h = Math.max(64, this.host.clientHeight);
-    this.renderer.setSize(w, h); this.composer.setSize(w, h);
+    this.renderer.setSize(w, h);
+    this.margin = Math.min(1.38, 1.04 + 43 / h);
+    this.snapView = true;
     this.camera.aspect = w / h; this.camera.updateProjectionMatrix();
   }
 
   /** Install a dataset: bead count, bin→bead map and the static contact links (pairs of bead ids). */
   setData({ nBeads, beadOfBin, links }) {
-    for (const o of [this.points, this.lines]) if (o) { this.scene.remove(o); o.geometry.dispose(); o.material.dispose(); }
     const n = this.n = nBeads, R = this.radius = 1.7 * Math.cbrt(n) + 2;
-    Object.assign(this, { beadOfBin, links, linePos: null, home: new Int32Array(n).fill(-1), pos: new Float32Array(3 * n), vel: new Float32Array(3 * n), force: new Float32Array(3 * n), bonds: new Int32Array(0), nBonds: 0 });
+    Object.assign(this, { beadOfBin, links, home: new Int32Array(n).fill(-1), pos: new Float32Array(3 * n), vel: new Float32Array(3 * n), force: new Float32Array(3 * n), bonds: new Int32Array(0), nBonds: 0 });
+    const rng = new Rng(119);
     for (let i = 0; i < n; i++) {
       // uniform in a ball
-      const u = Math.random() * 2 - 1, a = Math.random() * 6.2832, r = R * Math.cbrt(Math.random()), s = Math.sqrt(1 - u * u);
+      const u = rng.f() * 2 - 1, a = rng.f() * 6.2832, r = R * Math.cbrt(rng.f()), s = Math.sqrt(1 - u * u);
       this.pos.set([r * s * Math.cos(a), r * s * Math.sin(a), r * u], 3 * i);
     }
-    this.colors = new Float32Array(3 * n);
-    const pg = new THREE.BufferGeometry();
-    pg.setAttribute('position', new THREE.BufferAttribute(this.pos, 3)); pg.setAttribute('color', new THREE.BufferAttribute(this.colors, 3));
-    this.points = new THREE.Points(pg, new THREE.PointsMaterial({ size: 0.7, vertexColors: true, map: dot(), transparent: true, depthWrite: false, opacity: 0.9 }));
-    this.lines = new THREE.LineSegments(new THREE.BufferGeometry(), new THREE.LineBasicMaterial({ vertexColors: true, transparent: true, opacity: 0.9 }));
-    this._lineCapacity(n);
-    this.points.frustumCulled = this.lines.frustumCulled = false;
-    this.scene.add(this.points, this.lines);
-    this.camera.position.set(0, R * 0.6, R * 3.5); this.orbit.target.set(0, 0, 0);
+    this.paths = [];
+    this.focus = -1;
+    this.key.replaceChildren();
+    this.select.replaceChildren(new Option('All scaffolds', '-1'));
+    this.fit();
     this.gridSize = Math.max(8, Math.ceil(4 * R / CELL)); this.cellHead = new Int32Array(this.gridSize ** 3); this.cellNext = new Int32Array(n);
     this.heat = 1;
   }
 
-  /** Size the bond buffers for at least `count` segments (a bead split across scaffolds adds bonds). */
-  _lineCapacity(count) {
-    if (this.linePos && this.linePos.length >= 6 * count) return;
-    this.linePos = new Float32Array(6 * count); this.lineCol = new Float32Array(6 * count);
-    this.lines.geometry.dispose();
-    this.lines.geometry = new THREE.BufferGeometry();
-    this.lines.geometry.setAttribute('position', new THREE.BufferAttribute(this.linePos, 3)); this.lines.geometry.setAttribute('color', new THREE.BufferAttribute(this.lineCol, 3));
+  /** Fit the visible strands. Keep following their centre until the user takes control. */
+  fit() {
+    this.follow = true;
+    this.camera.position.set(.72, .32, 1).normalize().multiplyScalar(this.radius * 3.3);
+    this.orbit.target.set(0, 0, 0);
+    this.orbit.minDistance = 1;
+    this.orbit.maxDistance = this.radius * 15;
+    this.orbit.update();
+    this.snapView = true;
   }
 
-  /** Rebuild bonds and colours from a layout snapshot. */
-  setLayout({ order, counts }) {
+  isolate(index) {
+    this.dirty = true;
+    this.focus = index;
+    this.select.value = String(index);
+    this._legend();
+    this.strands.setPaths(index < 0 ? this.paths : [this.paths[index]]);
+    this.fit();
+  }
+
+  /** Quick access to the six longest scaffolds. The menu also lists shorter ones. */
+  _legend() {
+    const n = Math.min(this.paths.length, 6);
+    while (this.key.childElementCount > n) this.key.lastChild.remove();
+    for (let i = 0; i < n; i++) {
+      let button = this.key.children[i];
+      if (!button) {
+        button = document.createElement('button');
+        button.value = String(i);
+        button.textContent = String(i + 1);
+        button.setAttribute('aria-label', 'Scaffold ' + (i + 1));
+        this.key.append(button);
+      }
+      button.style.setProperty('--tint', '#' + this.paths[i].color.getHexString());
+      button.title = this.focus === i ? 'Show all scaffolds' : 'Isolate scaffold ' + (i + 1);
+      button.setAttribute('aria-pressed', String(this.focus === i));
+    }
+  }
+
+  /** Rebuild the visual paths and physical bonds from the same bead order. */
+  setLayout({ order, counts, circular }) {
     if (!this.n) return;
-    const { beadOfBin, n } = this, bonds = [], key = new Int32Array(n).fill(-1), size = new Int32Array(n), home = this.home = new Int32Array(n).fill(-1);
+    const { beadOfBin, n } = this, bonds = [], size = new Int32Array(n);
+    const firstLayout = !this.paths.length;
+    this.paths = [];
+    this.home.fill(-1);
     for (let s = 0, a = 0; s < counts.length; a += counts[s++]) {
-      let min = n, beads = 0, last = -1;
+      const ids = [];
       for (let i = a; i < a + counts[s]; i++) {
         const b = beadOfBin[order[i]];
-        if (b === last) continue;
-        if (last >= 0) bonds.push(last, b);
-        if (b < min) min = b;
-        last = b; beads++;
+        if (b !== ids.at(-1)) ids.push(b);
       }
-      // a bead cut across scaffolds takes the colour of the larger one
-      for (let i = a; i < a + counts[s]; i++) { const b = beadOfBin[order[i]]; if (beads > size[b]) { size[b] = beads; key[b] = beads > 1 ? min : -1; home[b] = beads >= TERRITORY_MIN && s < TERRITORIES ? s : -1; } }
+      if (circular?.[s] && ids.length > 1 && ids[0] === ids.at(-1)) ids.pop();
+      const closed = !!circular?.[s] && ids.length > 2;
+      for (let i = 1; i < ids.length; i++) bonds.push(ids[i-1], ids[i]);
+      if (closed) bonds.push(ids.at(-1), ids[0]);
+      const color = ids.length === 1 ? LOOSE : PALETTE[s % PALETTE.length];
+      this.paths.push({ ids, closed, color });
+      for (const b of ids) if (ids.length > size[b]) {
+        size[b] = ids.length;
+        this.home[b] = ids.length >= TERRITORY_MIN && s < TERRITORIES ? s : -1;
+      }
     }
     this.bonds = Int32Array.from(bonds); this.nBonds = bonds.length >> 1;
-    this._lineCapacity(this.nBonds);
-    for (let i = 0; i < n; i++) (key[i] < 0 ? LOOSE : hueColor(key[i])).toArray(this.colors, 3 * i);
-    this.points.geometry.attributes.color.needsUpdate = true;
-    for (let k = 0; k < this.nBonds; k++) {
-      const c = this.colors.subarray(3 * bonds[2 * k], 3 * bonds[2 * k] + 3);
-      this.lineCol.set(c, 6 * k); this.lineCol.set(c, 6 * k + 3);
+    if (this.select.options.length !== counts.length + 1) {
+      const options = document.createDocumentFragment();
+      options.append(new Option('All scaffolds', '-1'));
+      for (let s = 0; s < counts.length; s++) options.append(new Option('Scaffold ' + (s + 1), String(s)));
+      this.select.replaceChildren(options);
     }
-    this.lines.geometry.attributes.color.needsUpdate = true;
-    this.lines.geometry.setDrawRange(0, 2 * this.nBonds);
+    if (this.focus >= counts.length) { this.focus = -1; this.fit(); }
+    this._legend();
+    this.select.value = String(this.focus);
+    this.strands.setPaths(this.focus < 0 ? this.paths : [this.paths[this.focus]]);
     this.heat = Math.max(this.heat, 0.5);
+    if (firstLayout) for (let i = 0; i < 35; i++) this._relax();
+    this.dirty = true;
   }
 
   /** One relaxation step: springs along bonds and links, short-range repulsion on a hash grid, weak centring. */
   _relax() {
+    this.dirty = true;
     const { n, pos, vel, force, bonds, links, gridSize: G, cellHead, cellNext, radius } = this;
     force.fill(0);
     const spring = (pairs, count, rest, k, pullOnly) => {
@@ -158,26 +218,46 @@ export class Fold3D {
     for (let k = 0; k < 3 * n; k++) { vel[k] = (vel[k] + force[k] - pull * pos[k]) * 0.82; pos[k] += Math.max(-0.6, Math.min(0.6, vel[k])); }
   }
 
-  /** Advance and render one frame; `steps` relaxation passes (0 renders only). */
-  frame(steps = 2) {
-    if (!this.n) return;
-    if (this.heat > 0.02) { for (let s = 0; s < steps; s++) this._relax(); this.heat *= 0.997; }
-    const { pos, bonds, linePos } = this;
-    for (let k = 0; k < this.nBonds; k++) {
-      const a = 3 * bonds[2 * k], b = 3 * bonds[2 * k + 1];
-      linePos[6 * k] = pos[a]; linePos[6 * k + 1] = pos[a + 1]; linePos[6 * k + 2] = pos[a + 2]; linePos[6 * k + 3] = pos[b]; linePos[6 * k + 4] = pos[b + 1]; linePos[6 * k + 5] = pos[b + 2];
+  /** Fit a bounding sphere around just the visible beads, independent of orbit angle. */
+  _frameView() {
+    const { pos, strands, camera, orbit } = this;
+    const center = new THREE.Vector3();
+    let count = 0;
+    for (const path of strands.paths) for (const i of path.ids) {
+      center.x += pos[3*i]; center.y += pos[3*i+1]; center.z += pos[3*i+2]; count++;
     }
-    this.points.geometry.attributes.position.needsUpdate = true; this.lines.geometry.attributes.position.needsUpdate = true;
-    this.orbit.update();
-    this.composer.render();
+    center.divideScalar(count);
+    let r2 = 0;
+    for (const path of strands.paths) for (const i of path.ids) {
+      r2 = Math.max(r2, (pos[3*i]-center.x)**2 + (pos[3*i+1]-center.y)**2 + (pos[3*i+2]-center.z)**2);
+    }
+    this.span = Math.max(1, Math.sqrt(r2) + .5);
+    if (!this.follow) return;
+    const angle = Math.atan(Math.tan(THREE.MathUtils.degToRad(camera.fov / 2)) * Math.min(1, camera.aspect));
+    const distance = this.span * this.margin / Math.sin(angle);
+    const delta = camera.position.clone().sub(orbit.target), t = this.snapView ? 1 : .075;
+    delta.setLength(THREE.MathUtils.lerp(delta.length(), distance, t));
+    orbit.target.lerp(center, t);
+    camera.position.copy(orbit.target).add(delta);
+    this.snapView = false;
   }
-}
 
-/** Soft round sprite for beads. */
-function dot() {
-  const c = document.createElement('canvas'); c.width = c.height = 64;
-  const g = c.getContext('2d'), grad = g.createRadialGradient(32, 32, 0, 32, 32, 32);
-  grad.addColorStop(0, 'rgba(255,255,255,1)'); grad.addColorStop(0.35, 'rgba(255,255,255,0.75)'); grad.addColorStop(1, 'rgba(255,255,255,0)');
-  g.fillStyle = grad; g.fillRect(0, 0, 64, 64);
-  return new THREE.CanvasTexture(c);
+  /** Advance the embedding and update reusable tube buffers only while particles move. */
+  frame(steps = 2) {
+    if (!this.paths.length) return;
+    if (this.heat > .02 && steps) {
+      for (let s = 0; s < steps; s++) this._relax();
+      this.heat *= .994;
+      this.dirty = true;
+    }
+    if (this.dirty) {
+      this.strands.update(this.pos, .245);
+      this.dirty = false;
+    }
+    this._frameView();
+    this.orbit.update();
+    this.strands.material.uniforms.center.value = this.orbit.getDistance();
+    this.strands.material.uniforms.depth.value = this.span;
+    this.renderer.render(this.scene, this.camera);
+  }
 }

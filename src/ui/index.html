@@ -4,7 +4,7 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>instaGRAAL web</title>
-<meta name="claude:search" content="instaGRAAL web is a Hi-C genome scaffolder that runs in the browser. You simulate a fragmented genome or load your own contact files, start scaffolding, and watch contigs get ordered and oriented into chromosome-scale scaffolds. It shows a live contact map heatmap with a 3D relief mode, a glowing 3D fold of the contact graph, a scaffold ribbon and convergence charts on a dark indigo interface. Also known as a Hi-C scaffolding tool, proximity ligation assembly, genome assembly viewer, MCMC scaffolder.">
+<meta name="claude:search" content="instaGRAAL web is a Hi-C genome scaffolder that runs in the browser. You simulate a fragmented genome or load your own contact files, start scaffolding, and watch contigs get ordered and oriented into chromosome-scale scaffolds. It shows a live contact map heatmap with a 3D relief mode, a shaded 3D fold of the contact graph, a scaffold ribbon and convergence charts on a dark indigo interface. Also known as a Hi-C scaffolding tool, proximity ligation assembly, genome assembly viewer, MCMC scaffolder.">
 <link rel="preconnect" href="https://fonts.googleapis.com">
 <link href="https://fonts.googleapis.com/css2?family=Bricolage+Grotesque:opsz,wght@12..96,400;12..96,600;12..96,700&family=Instrument+Sans:wght@400;500;600&display=swap" rel="stylesheet">
 <style>
@@ -170,6 +170,23 @@ button,input,select,textarea{font:inherit;color:inherit}
 .panel h2{font:600 16px/1.2 var(--display);flex:1}
 .panel .seg{margin:0;grid-auto-columns:auto}
 .host{position:relative;aspect-ratio:1;border-radius:10px;overflow:hidden;background:var(--bg);display:grid;place-items:center}
+#foldPanel header{min-height:36px}
+#foldKey{position:absolute;bottom:12px;display:flex;gap:4px;max-width:96%;padding:4px;background:#0d0e23cf;backdrop-filter:blur(8px);border:1px solid #c7bdff29;border-radius:12px}
+#foldKey:empty{display:none}
+#foldKey button{display:flex;align-items:center;gap:6px;justify-content:center;color:#dedffb;background:transparent;border:1px solid transparent;border-radius:8px;cursor:pointer;font:500 12px var(--body);width:clamp(31px,4vw,42px);height:27px;padding:0}
+#foldKey button::before{content:"";width:9px;height:9px;border-radius:50%;background:var(--tint);box-shadow:0 0 8px color-mix(in srgb,var(--tint) 40%,transparent)}
+#foldKey button:hover,#foldKey button[aria-pressed=true]{background:#ffffff15;border-color:var(--tint)}
+#foldHost{background:radial-gradient(ellipse at 46% 43%,#28254e 0%,#12132f 56%,#090a1c 100%);isolation:isolate}
+#foldHost:fullscreen{width:100vw;height:100vh;aspect-ratio:auto;border-radius:0}
+#foldHost canvas{position:absolute;inset:0;cursor:grab}
+#foldHost canvas:active{cursor:grabbing}
+.foldTools{position:absolute;inset:12px 12px auto;display:flex;align-items:center;gap:5px;pointer-events:none}
+.foldTools button,.foldTools select{pointer-events:auto;border:1px solid #c7bdff36;border-radius:9px;background:#12132dd9;color:#e2defd;cursor:pointer;height:32px;font-size:12px;backdrop-filter:blur(8px)}
+.foldTools select{margin-right:auto;min-width:0;padding:0 8px}
+.foldTools button{display:grid;place-items:center;width:32px;padding:0}
+.foldTools button[aria-pressed=true]{color:var(--mint);background:#183540ea;border-color:#5ee6c565}
+.foldTools button:hover,.foldTools select:hover{border-color:var(--muted)}
+.foldTools svg{width:17px;fill:none;stroke:currentColor;stroke-width:1.65;stroke-linejoin:round;stroke-linecap:round}
 .host canvas{display:block;touch-action:none}
 .host .over{position:absolute;inset:0;margin:auto;pointer-events:none}
 .host[data-mode=flat] canvas{cursor:crosshair}
@@ -210,10 +227,18 @@ dl{margin:0}
       <div class="host" id="mapHost" data-mode="flat"><canvas class="over" id="mapOver"></canvas></div>
       <figcaption id="mapNote">Bins in current scaffold order, longest scaffold first. Scroll to zoom, drag to pan.</figcaption>
     </figure>
-    <figure class="panel">
-      <header><h2>Contact fold</h2></header>
-      <div class="host" id="foldHost"></div>
-      <figcaption>Each dot is a stretch of sequence, pulled toward its strongest contacts. Lines join neighbours within a scaffold, and larger scaffolds gather into their own territory. A picture of the contact graph, not a predicted structure.</figcaption>
+    <figure class="panel" id="foldPanel">
+      <header><h2>Chromosome fold</h2></header>
+      <div class="host" id="foldHost">
+        <div class="foldTools">
+          <select id="foldSelect" aria-label="Show scaffold"><option value="-1">All scaffolds</option></select>
+          <button id="foldSpin" aria-label="Auto-rotate" title="Auto-rotate" aria-pressed="false"><svg viewBox="0 0 24 24"><path d="M8 8C4 8 2 10 2 12s4 5 10 5 10-2 10-5c0-2-2-4-6-4M6 5l3 3-3 3M12 3v18"/></svg></button>
+          <button id="foldFit" aria-label="Fit view" title="Fit view"><svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="7"/><path d="M12 2v5m0 10v5M2 12h5m10 0h5"/></svg></button>
+          <button id="foldExpand" aria-label="Full screen" title="Full screen"><svg viewBox="0 0 24 24"><path d="M9 4H4v5m11-5h5v5M4 15v5h5m11-5v5h-5"/></svg></button>
+        </div>
+        <div id="foldKey" role="group" aria-label="Longest scaffolds"></div>
+      </div>
+      <figcaption>Drag to rotate, scroll to zoom, or select a colour to isolate a scaffold. The 3D view illustrates contacts and can’t predict physical structure.</figcaption>
     </figure>
   </div>
 

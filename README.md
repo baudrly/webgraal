@@ -137,8 +137,11 @@ original contig (flipped, wedged in, or stranded), the contig wins. It runs when
 workers are unavailable, or a Node process over WebSocket (`server/server.mjs`), where files are either
 uploaded through the socket or read from a data folder on the server.
 
-**Views.** WebGL contact map with zoom/pan and a 3D relief mode; a 3D force-directed embedding of the contact
-graph in which scaffolds form territories; a scaffold ribbon; the joins table; convergence and contact-law charts.
+**Chromosome fold.** Each shaded strand follows the sequence order of a scaffold. Sampled rings form
+closed loops. The numbered colours isolate the six longest scaffolds, and the menu lists all scaffolds.
+Select the same colour again to return to the full view. Drag to rotate and scroll to zoom. Use the
+controls to toggle automatic rotation, fit the view or enter full screen. The fold visualizes the contact
+graph and does not estimate physical coordinates.
 
 ## Inputs and outputs
 
@@ -192,7 +195,7 @@ which chromosome and roughly where, not which bin is next. Its value is in catch
 
 ```
 src/core/   rng, sparse, io, model, layout, sampler, evidence, polish, export, synth, wire, engine
-src/ui/     index.html, main, mapview, fold3d, charts, transport, env                       (three.js)
+src/ui/     index.html, main, mapview, fold3d, strands, charts, transport, env                       (three.js)
 src/worker.js
 server/     server.mjs, cli.mjs, node-env.mjs                                               (ws, h5wasm)
 scripts/    example.mjs                      writes the example dataset shipped in dist/example/

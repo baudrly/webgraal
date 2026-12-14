@@ -10,6 +10,7 @@ const server = serve({ port: 0 });
 try {
   await once(server, 'listening');
   const page = await browser.newPage({ viewport: { width: 1400, height: 1000 } }), errors = [];
+  page.on('console', m => { if (/THREE.WebGLProgram: Shader Error|GL_INVALID_OPERATION/.test(m.text())) errors.push(m.text()); });
   page.on('pageerror', (e) => errors.push(String(e)));
   await page.goto(process.env.PW_SITE || 'http://127.0.0.1:' + server.address().port);
   await page.waitForFunction(() => window.instagraal?.state.layout && window.instagraal.state.stats, null, { timeout: 60000 });
@@ -29,6 +30,22 @@ try {
   await page.click('#mFlat');
   await page.evaluate(() => window.instagraal.map.setView(10, 200, 10, 200));
   await page.waitForTimeout(500);
+  // Picking a colour isolates the matching strand. Fit and spin should work independently.
+  await page.click('#foldKey button[value="1"]');
+  assert.equal(await page.inputValue('#foldSelect'), '1');
+  assert.equal(await page.evaluate(() => instagraal.fold.strands.paths.length), 1);
+  await page.click('#foldSpin');
+  assert.equal(await page.getAttribute('#foldSpin', 'aria-pressed'), 'false');
+  await page.click('#foldFit');
+  await page.click('#foldKey button[value="1"]');
+  assert.equal(await page.inputValue('#foldSelect'), '-1');
+  assert.equal(await page.evaluate(() => instagraal.fold.strands.paths.length), after.scaffolds);
+  if (await page.isVisible('#foldExpand')) {
+    await page.click('#foldExpand');
+    await page.waitForFunction(() => document.fullscreenElement?.id === 'foldHost');
+    await page.click('#foldExpand');
+    await page.waitForFunction(() => !document.fullscreenElement);
+  }
   await page.click('#srcFiles');
   await page.click('#example');
   await page.waitForFunction(() => instagraal.state.ds.summary.canRebin && document.querySelectorAll('#evList li').length === 4);
@@ -52,6 +69,19 @@ try {
   assert.equal(result.ringFlags, result.count);
   assert.deepEqual(result.chains.map(c => c.seed), [1, 2]);
   assert.equal(result.score, Math.max(...result.chains.map(c => c.score)));
+  // A circular scaffold closes the tube without adding end caps. A singleton is still visible.
+  const shape = await page.evaluate(() => {
+    const { fold, state } = instagraal;
+    state.loop = false;
+    fold.setData({ nBeads: 5, beadOfBin: [0, 1, 2, 3, 4], links: [] });
+    fold.setLayout({ order: [0, 1, 2, 3, 4], counts: [4, 1], circular: [1, 0] });
+    fold.frame();
+    const caps = fold.strands.tips.count;
+    fold.isolate(0);
+    fold.frame();
+    return [caps, fold.strands.tips.count, fold.nBonds, fold.strands.tubes.geometry.attributes.position.array.every(Number.isFinite)];
+  });
+  assert.deepEqual(shape, [1, 0, 4, true]);
   assert.deepEqual(errors, []);
   console.log(`ui smoke test passed: ${before} → ${after.scaffolds} scaffolds, F1 ${after.f1.toFixed(3)}`);
 } finally {

@@ -47,8 +47,7 @@ State of the project at handoff, for the agent taking over. `AGENTS.md` has the 
    The browser smoke test runs two workers and a coarse-first pass on the example over HTTP.
 5. **Gap sizes: validate on real optical maps.** Implemented (`gapEstimator`), tested only on a hand-made case;
    simulated contigs tile the chromosomes, so every simulated gap is zero.
-6. **UI.** Lasso/drag curation on the map (only Cut exists), undo, per-scaffold flip, a legend for the fold
-    colours, mobile layout pass, saving parameters in the session.
+6. **UI.** Lasso/drag curation on the map (only Cut exists), undo, per-scaffold flip, mobile layout pass, saving parameters in the session.
 
 ## Known rough edges
 
