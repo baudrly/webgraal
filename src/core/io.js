@@ -100,7 +100,7 @@ export function binFragments(fragCtg, fragStart, fragEnd, { binBp = 0, fragsPerB
   return { frag2bin, ...binTable(ctg, start, end) };
 }
 
-function binTable(ctg, start, end) {
+export function binTable(ctg, start, end) {
   const n = ctg.length, binLen = new Float64Array(n);
   for (let i = 0; i < n; i++) binLen[i] = end[i] - start[i];
   return { n, binCtg: Int32Array.from(ctg), binStart: Float64Array.from(start), binEnd: Float64Array.from(end), binLen };
@@ -145,7 +145,7 @@ export function mergeLowCoverage(ds, covZ) {
   return ctg.length === n ? out : { ...out, ...binTable(ctg, start, end), csr: remapCSR(csr, map, ctg.length) };
 }
 
-function finish(names, bins, csr, opts, meta) {
+export function finish(names, bins, csr, opts, meta) {
   const ds = { contigs: contigTable(names, bins.binCtg, bins.binEnd), n: bins.n, binCtg: bins.binCtg, binStart: bins.binStart, binEnd: bins.binEnd, binLen: bins.binLen, csr, meta };
   return opts.covZ > 0 ? mergeLowCoverage(ds, opts.covZ) : { ...ds, weak: new Uint8Array(ds.n) };
 }

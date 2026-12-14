@@ -9,7 +9,7 @@ const pad = (k, total) => String(k + 1).padStart(String(total).length, '0');
  * before the run: `gapOf(leftBin, rightBin)` may return an estimate in bp (see gapEstimator), which sets `sized`;
  * otherwise the conventional 100.
  */
-export function scaffoldRuns(ds, { order, oris, counts }, gapOf = null) {
+export function scaffoldRuns(ds, { order, oris, counts, circular, sampled }, gapOf = null) {
   const { binCtg, binStart, binEnd } = ds, out = [];
   for (let s = 0, a = 0; s < counts.length; a += counts[s++]) {
     const runs = [];
@@ -19,7 +19,7 @@ export function scaffoldRuns(ds, { order, oris, counts }, gapOf = null) {
       const est = last && gapOf ? gapOf(order[i - 1], b) : 0;
       runs.push({ ctg: binCtg[b], start: binStart[b], end: binEnd[b], ori: o, gap: last ? est || GAP : 0, sized: est > 0 });
     }
-    out.push({ name: `scaffold_${pad(s, counts.length)}`, runs });
+    out.push({ name: `scaffold_${pad(s, counts.length)}`, runs, ...(sampled ? { circular: !!circular[s] } : {}) });
   }
   return out;
 }
@@ -30,8 +30,8 @@ export function scaffoldRuns(ds, { order, oris, counts }, gapOf = null) {
  * are kept as single-bin scaffolds.
  */
 export function layoutFromRuns(ds, scaffolds, index) {
-  const order = [], oris = [], counts = [], seen = new Uint8Array(ds.n);
-  for (const { runs } of scaffolds) {
+  const order = [], oris = [], counts = [], circular = [], seen = new Uint8Array(ds.n);
+  for (const { runs, circular: ring } of scaffolds) {
     const before = order.length;
     for (const r of runs) {
       const c = index.byName.get(r.ctg);
@@ -41,15 +41,15 @@ export function layoutFromRuns(ds, scaffolds, index) {
       if (r.ori < 0) bins.reverse();
       for (const b of bins) { order.push(b); oris.push(r.ori); }
     }
-    if (order.length > before) counts.push(order.length - before);
+    if (order.length > before) { counts.push(order.length - before); circular.push(+!!ring); }
   }
   for (let b = 0; b < ds.n; b++) if (!seen[b]) { order.push(b); oris.push(1); counts.push(1); }
-  return { order: Int32Array.from(order), oris: Int8Array.from(oris), counts: Int32Array.from(counts) };
+  return { circular, sampled: scaffolds.some(s => s.circular !== undefined), order: Int32Array.from(order), oris: Int8Array.from(oris), counts: Int32Array.from(counts) };
 }
 
 /** scaffoldRuns with contig names instead of ids: the portable form of a layout. */
 export function namedRuns(ds, snap) {
-  return scaffoldRuns(ds, snap).map(({ name, runs }) => ({ name, runs: runs.map(({ ctg, start, end, ori }) => ({ ctg: ds.contigs.names[ctg], start, end, ori })) }));
+  return scaffoldRuns(ds, snap).map(({ name, runs, ...topology }) => ({ name, ...topology, runs: runs.map(({ ctg, start, end, ori }) => ({ ctg: ds.contigs.names[ctg], start, end, ori })) }));
 }
 
 /** AGP 2.1: one W line per run; gaps are 100 bp of unknown size (U) unless a bp-scale map sized them (N). */
@@ -60,7 +60,7 @@ export function toAGP(ds, snap, circular = [], gapOf = null) {
     runs.forEach((r, k) => {
       if (k) { lines.push([name, pos, pos + r.gap - 1, part++, r.sized ? 'N' : 'U', r.gap, 'scaffold', 'yes', r.sized ? 'proximity_ligation;map' : 'proximity_ligation'].join('\t')); pos += r.gap; }
       const span = r.end - r.start;
-      lines.push([name, pos, pos + span - 1, part++, 'W', ds.contigs.names[r.ctg], r.start + 1, r.end, r.ori > 0 ? '+' : '-'].join('\t'));
+      lines.push([name, pos, pos + span - 1, part++, 'W', (ds.contigs.originals ?? ds.contigs.names)[r.ctg], r.start + 1, r.end, r.ori > 0 ? '+' : '-'].join('\t'));
       pos += span;
     });
   }
@@ -90,7 +90,7 @@ export async function writeFasta(ds, snap, index, source, sink, gapOf = null, wi
   const contig = async (c) => {
     let seq = cache.get(c);
     if (seq) return seq;
-    const rec = index.get(ds.contigs.names[c]);
+    const rec = index.get((ds.contigs.originals ?? ds.contigs.names)[c]);
     if (!rec) throw new Error(`Contig ${ds.contigs.names[c]} is not in the FASTA file.`);
     seq = await readSequence(source, rec);
     while (cached + seq.length > cacheBytes && cache.size) { const [k, old] = cache.entries().next().value; cache.delete(k); cached -= old.length; }
@@ -108,9 +108,9 @@ export async function writeFasta(ds, snap, index, source, sink, gapOf = null, wi
       if (col === width) { out[w++] = 10; col = 0; }
     }
   };
-  for (const { name, runs } of scaffoldRuns(ds, snap, gapOf)) {
+  for (const { name, runs, circular } of scaffoldRuns(ds, snap, gapOf)) {
     await flush();
-    await sink(enc.encode(`>${name}\n`));
+    await sink(enc.encode(`>${name}${circular ? " topology=circular" : ""}\n`));
     for (let k = 0; k < runs.length; k++) {
       const r = runs[k], seq = (await contig(r.ctg)).subarray(r.start, r.end);
       if (k) await emit(new Uint8Array(r.gap).fill(78));

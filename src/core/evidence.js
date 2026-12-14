@@ -22,6 +22,7 @@ const CHAIN = 3;   // each placed bin is linked to its next CHAIN neighbours alo
 
 export function guessKind(name) {
   const base = name.toLowerCase().replace(/\.gz$/, '');
+  if (/\.(sam|bam)$/.test(base)) return base.slice(-3);
   if (/\.xmap$/.test(base)) return 'xmap';
   if (/\.paf$/.test(base)) return 'paf';
   if (/links?\.(tsv|txt|csv)$/.test(base)) return 'links';
@@ -266,7 +267,7 @@ export function evidenceScore(csr, lay, K, model) {
       if (w < u) continue;
       total += val[k];
       if (sid[w] !== sid[u]) continue;
-      const d = Math.abs(x[w] - x[u]);
+      const d = lay.distance(u, w);
       if (d < H) { score += val[k] * K[(Math.max(d - slack(k), 0) * invStep) | 0]; met += val[k]; }
     }
   }
@@ -292,8 +293,9 @@ export function audit(ds, lay, model, sources) {
     }
     return s;
   };
+  const closure = new Map();
   /** Hi-C support of the junction after bin u: the score lost by cutting the scaffold there. */
-  const support = (u) => { const s = sid[u], cut = x[u] + lay.len[u] / 2; return straddle(ds.csr, W, u, cut) - (E(sLen[s]) - E(cut) - E(sLen[s] - cut)); };
+  const support = (u) => { const s = sid[u], cut = x[u] + lay.len[u] / 2; return (closure.get(s) ?? 0) + straddle(ds.csr, W, u, cut) - (E(sLen[s]) - E(cut) - E(sLen[s] - cut)); };
   const end = (b, right) => `${names[binCtg[b]]}:${(ori[b] > 0) === right ? binStart[b] : binEnd[b]}${ori[b] > 0 ? '+' : '-'}`;
   const nearest = (grp, from, link, cut) => { for (let a = from; a >= 0 && Math.abs(x[a] - cut) < H; a = link[a]) if (grp[a] >= 0) return a; return -1; };
   // a map agrees when both sides sit on the same group; it conflicts when they sit on different ones, unless the
@@ -303,6 +305,21 @@ export function audit(ds, lay, model, sources) {
     return l < 0 || r < 0 ? '' : binGrp[l] === binGrp[r] ? 'agree' : !partial || (inner(l) && inner(r)) ? 'conflict' : '';
   };
   lay.scaffolds().forEach((s, k) => {
+    // A cut creates two linear scaffolds. Include the score lost at the old seam once.
+    const L = sLen[s], { rowPtr, col, val } = ds.csr;
+    if (lay.sampled ? lay.circ[s] : L >= 2 * H) {
+      let obs = 0;
+      for (let a = sTail[s]; a >= 0 && L - x[a] < H; a = prev[a]) {
+        for (let q = rowPtr[a]; q < rowPtr[a + 1]; q++) {
+          const w = col[q], old = x[a] - x[w], d = L - old;
+          if (sid[w] !== s || d >= H || d >= old) continue;
+          obs += val[q] * (W[(d * invStep) | 0] - (old < H ? W[(old * invStep) | 0] : 0));
+        }
+      }
+      const gain = obs - (model.ringE(L) - E(L));
+      if (lay.circ[s]) closure.set(s, gain);
+      if (lay.sampled || obs > 2 * wrap(L)) circular.push({ scaffold: k + 1, gain });
+    }
     for (let u = sHead[s], p = 0; next[u] >= 0; u = next[u], p++) {
       const w = next[u];
       if (colinear(u, w)) continue;
@@ -314,14 +331,6 @@ export function audit(ds, lay, model, sources) {
         maps: sources.map((src) => (src.bound.binGrp ? verdict(src.bound, u, w, cut) : '')),
       });
     }
-    // circularity is only callable when the scaffold is long enough that its ends are unlinked in a linear layout
-    const L = sLen[s], { rowPtr, col, val } = ds.csr;
-    if (L < 2 * H) return;
-    let obs = 0;
-    for (let a = sTail[s]; a >= 0 && L - x[a] < H; a = prev[a]) {
-      for (let q = rowPtr[a]; q < rowPtr[a + 1]; q++) { const w = col[q]; if (sid[w] === s && x[w] < x[a]) { const d = L - x[a] + x[w]; if (d < H) obs += val[q] * W[(d * invStep) | 0]; } }
-    }
-    if (obs > 2 * wrap(L)) circular.push({ scaffold: k + 1, gain: obs - wrap(L) });
   });
   for (let b = 0; b + 1 < ds.n; b++) {
     if (binCtg[b] !== binCtg[b + 1] || (next[b] === b + 1 && ori[b] > 0 && ori[b + 1] > 0) || (prev[b] === b + 1 && ori[b] < 0 && ori[b + 1] < 0)) continue;

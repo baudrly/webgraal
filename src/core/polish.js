@@ -11,6 +11,7 @@ export function polish(ds, snap) {
   const { binCtg } = ds, n = ds.n;
   let scaffolds = [], edits = 0;
   for (let s = 0, a = 0; s < snap.counts.length; a += snap.counts[s++]) scaffolds.push(Array.from({ length: snap.counts[s] }, (_, i) => [snap.order[a + i], snap.oris[a + i]]));
+  const rings = new Set(scaffolds.filter((_, i) => snap.circular?.[i]));
   const sameCtg = (a, b) => b >= 0 && b < n && binCtg[a] === binCtg[b];
   // does entry `r` directly continue entry `l` along the original contig?
   const continues = (l, r) => +(l !== undefined && r !== undefined && l[1] === r[1] && r[0] === l[0] + l[1] && sameCtg(l[0], r[0]));
@@ -57,5 +58,5 @@ export function polish(ds, snap) {
   const order = new Int32Array(n), oris = new Int8Array(n), counts = Int32Array.from(scaffolds, (sc) => sc.length);
   let w = 0;
   for (const sc of scaffolds) for (const [b, o] of sc) { order[w] = b; oris[w++] = o; }
-  return { snap: { order, oris, counts }, edits };
+  return { snap: { order, oris, counts, sampled: snap.sampled, circular: scaffolds.map(sc => rings.has(sc)) }, edits };
 }

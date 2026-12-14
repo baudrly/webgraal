@@ -102,7 +102,7 @@ button,input,select,textarea{font:inherit;color:inherit}
       <div class="row"><button class="btn" id="load" disabled>Load files</button><button class="btn" id="example" hidden>Load the example</button></div>
       <div class="field" id="refineRow" hidden><label for="refineKb">Finer bins, kb</label><input id="refineKb" type="number" min="0.1" step="any" value="50"></div>
       <div class="row" id="refineBtnRow" hidden style="margin-top:0"><button class="btn" id="rebin">Re-bin and keep the layout</button></div>
-      <p class="hint">Takes fragments_list.txt with abs_fragments_contacts_weighted.txt, a .pairs file, a .cool or .mcool, or text from cooler dump --join. Add the FASTA to export sequences. Files stay on this computer unless you pick a server below.</p>
+      <p class="hint">Takes fragments_list.txt with abs_fragments_contacts_weighted.txt, a .pairs or .hic file, paired BAM/SAM, a .cool or .mcool, or text from cooler dump --join. Add repeats.tsv (contig, start, end, total copies) for repeats and FASTA to export sequences. Files stay on this computer unless you pick a server below.</p>
     </div>
     <div id="progress" hidden><i></i></div>
     <p class="hint" id="progressText" hidden></p>
@@ -113,8 +113,8 @@ button,input,select,textarea{font:inherit;color:inherit}
     <ul id="evList"></ul>
     <label class="drop" id="evDrop">Add maps or alignments<input id="evFiles" type="file" multiple hidden></label>
     <div class="field" style="grid-template-columns:auto 1fr"><label for="evKind">Read as</label>
-      <select id="evKind"><option value="">Decide from the file name</option><option value="map">Genetic map or reference placements</option><option value="optical">Optical map placements</option><option value="xmap">Bionano XMAP with key file</option><option value="paf">PAF alignments</option><option value="links">Link table</option></select></div>
-    <p class="hint">Genetic maps (contig, pos, lg, cM), optical maps (.xmap with its key, or a placement table), PAF of transcripts or long reads against the contigs, PAF of contigs against a related genome, or a table of linked positions. Strength 1 weighs like the Hi-C signal between two adjacent bins.</p>
+      <select id="evKind"><option value="">Decide from the file name</option><option value="map">Genetic map or reference placements</option><option value="optical">Optical map placements</option><option value="xmap">Bionano XMAP with key file</option><option value="sam">SAM alignments</option><option value="bam">BAM alignments</option><option value="paf">PAF alignments</option><option value="links">Link table</option></select></div>
+    <p class="hint">Genetic maps (contig, pos, lg, cM), optical maps (.xmap with its key, or a placement table), PAF, BAM or SAM of transcripts or long reads against the contigs, PAF of contigs against a related genome, or a table of linked positions. Strength 1 weighs like the Hi-C signal between two adjacent bins.</p>
   </section>
 
   <section class="card">
@@ -127,6 +127,14 @@ button,input,select,textarea{font:inherit;color:inherit}
     <div class="field"><label for="pT0">Start temperature</label><input id="pT0" type="number" min="0.01" step="0.1" value="1"></div>
     <div class="field"><label for="pT1">End temperature</label><input id="pT1" type="number" min="0.001" step="0.01" value="0.05"></div>
     <div class="field"><label for="pSeed">Random seed</label><input id="pSeed" type="number" min="0" value="1"></div>
+    <div class="field"><label for="pChains">Parallel chains</label><input id="pChains" type="number" min="1" max="8" value="1"></div>
+    <p class="hint" id="chainNote">Each chain uses one worker and a copy of the data. The highest score wins.</p>
+    <div id="schedule" hidden>
+      <div class="field"><label for="pPyramid">Coarse bin multiplier</label><input id="pPyramid" type="number" min="1" max="64" value="1"></div>
+      <div class="field"><label for="pRefine">Refinement sweeps</label><input id="pRefine" type="number" min="1" max="1000" value="6"></div>
+      <p class="hint">Set the multiplier above 1 before starting to run coarse bins first, then refine automatically.</p>
+    </div>
+    <label class="check"><input id="pCircular" type="checkbox">Sample circular scaffolds</label>
     <label class="check"><input id="pRefit" type="checkbox" checked>Re-estimate the contact law each sweep</label>
     <label class="check"><input id="pPolish" type="checkbox" checked>Polish single-bin errors when finished</label>
     <label class="check"><input id="pExplode" type="checkbox">Start from single bins, ignoring contigs</label>

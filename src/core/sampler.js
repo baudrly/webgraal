@@ -1,7 +1,7 @@
 import { SEP, FLIP as F } from './layout.js';
 import { kernel } from './evidence.js';
 
-export const MOVE_TYPES = ['flip', 'eject', 'split', 'insert', 'join', 'move', 'invert'];
+export const MOVE_TYPES = ['flip', 'eject', 'split', 'insert', 'join', 'move', 'invert', 'close', 'open'];
 const cfg = (type, ...codes) => ({ type, codes: Int8Array.from(codes) });
 
 // Every proposal re-concatenates a handful of pieces cut around the focal bin A and next to a candidate B.
@@ -87,6 +87,12 @@ export class Sampler {
     let pen = 0;
     for (const { grp, w } of this.labels) {
       for (const s of lay.scaffolds()) {
+        if (lay.circ[s]) {
+          lay.pairsWithin(s, H, (u, v, d) => {
+            if (grp[u] >= 0 && grp[v] >= 0 && grp[u] !== grp[v]) pen += w * K[(d * invStep) | 0];
+          });
+          continue;
+        }
         // sliding window of the labelled bins within the horizon behind the walker
         for (let u = sHead[s], lo = 0, hi = 0; u >= 0; u = next[u]) {
           if (grp[u] < 0) continue;
@@ -151,7 +157,10 @@ export class Sampler {
   }
 
   /** Restrict the gathered bins and pixels to those tagged with `mask` and locate each bin inside its piece. */
-  _select(mask, nPieces) {
+  _select(mask, nPieces, toggle = false) {
+    // Opening a ring also changes distances inside the piece spanning the seam.
+    this.other = this.pS[nPieces - 1];
+    this.wrapped = toggle || this.lay.circ[this.pS[0]] || this.lay.circ[this.pS[nPieces - 1]];
     const { uBin, uBits, uPiece, uOff, mIdx, pS, pLo, pHi, pa, pb, pv, sa, sb, sv } = this, { x, sid } = this.lay;
     let nm = 0, ns = 0;
     for (let a = 0; a < this.nU; a++) {
@@ -161,17 +170,17 @@ export class Sampler {
       while (p < nPieces && !(pS[p] === su && xu > pLo[p] && xu < pHi[p])) p++;
       uPiece[a] = p; uOff[a] = xu - pLo[p]; mIdx[nm++] = a;
     }
-    // pixels inside one piece move rigidly and cancel between configurations: keep only the piece-crossing ones
+    // Linear moves preserve within-piece distances. Ring openings can change them.
     for (let i = 0; i < this.nPix; i++) {
       const a = pa[i], b = pb[i];
-      if ((uBits[a] & mask) && (uBits[b] & mask) && uPiece[a] !== uPiece[b]) { sa[ns] = a; sb[ns] = b; sv[ns++] = pv[i]; }
+      if ((uBits[a] & mask) && (uBits[b] & mask) && (this.wrapped || uPiece[a] !== uPiece[b])) { sa[ns] = a; sb[ns] = b; sv[ns++] = pv[i]; }
     }
     let ne = 0;
     for (let i = 0; i < this.nEv; i++) {
       const a = this.ea[i], b = this.eb[i];
-      if ((uBits[a] & mask) && (uBits[b] & mask) && uPiece[a] !== uPiece[b]) { this.fa[ne] = a; this.fb[ne] = b; this.fg[ne] = this.eg[i]; this.fw[ne++] = this.ew[i]; }
+      if ((uBits[a] & mask) && (uBits[b] & mask) && (this.wrapped || uPiece[a] !== uPiece[b])) { this.fa[ne] = a; this.fb[ne] = b; this.fg[ne] = this.eg[i]; this.fw[ne++] = this.ew[i]; }
     }
-    // labelled bins of different groups in different pieces: the pairs whose conflict penalty a proposal can change
+    // Keep label conflicts whose cost a proposal can change.
     let nc = 0;
     for (const { grp, w } of this.labels) {
       const lbl = this.lbl;
@@ -184,14 +193,14 @@ export class Sampler {
       }
       for (let i = 0; i < nl; i++) for (let j = i + 1; j < nl; j++) {
         const a = lbl[i], b = lbl[j];
-        if (grp[uBin[a]] !== grp[uBin[b]] && uPiece[a] !== uPiece[b]) { this.ca[nc] = a; this.cb[nc] = b; this.cw[nc++] = w; }
+        if (grp[uBin[a]] !== grp[uBin[b]] && (this.wrapped || uPiece[a] !== uPiece[b])) { this.ca[nc] = a; this.cb[nc] = b; this.cw[nc++] = w; }
       }
     }
     this.nMask = nm; this.nSub = ns; this.nEvSub = ne; this.nConf = nc;
   }
 
   /** Score (observed gain minus expected penalty) of one configuration over the selected window. */
-  _eval(codes) {
+  _eval(codes, current = false, ring = 0) {
     const { cA, cB, pLo, pHi, uPiece, uOff, uX, mIdx, sa, sb, sv } = this, { W, H, invStep, E } = this.model;
     let cursor = 0, group = 0, pen = 0;
     for (let k = 0; k < codes.length; k++) {
@@ -202,19 +211,32 @@ export class Sampler {
       cursor += L; group += L;
     }
     if (group > 0) pen += E(group);
+    const { lay, uBin } = this;
+    if (current && this.wrapped) {
+      const a = this.pS[0], b = this.other;
+      for (const s of a === b ? [a] : [a, b]) if (lay.circ[s]) pen += this.model.ringE(lay.sLen[s]) - E(lay.sLen[s]);
+    } else if (ring) pen = this.model.ringE(ring);
+    const dist = (a, b) => {
+      if (current && this.wrapped) {
+        const u = uBin[a], v = uBin[b];
+        return lay.sid[u] === lay.sid[v] ? lay.distance(u, v) : H;
+      }
+      const d = Math.abs(uX[a] - uX[b]);
+      return ring ? Math.min(d, ring - d) : d;
+    };
     for (let i = 0; i < this.nMask; i++) { const a = mIdx[i], p = uPiece[a]; uX[a] = cA[p] + cB[p] * uOff[a]; }
     let s = 0;
     for (let i = 0, ns = this.nSub; i < ns; i++) {
-      const d = Math.abs(uX[sa[i]] - uX[sb[i]]);
+      const d = dist(sa[i], sb[i]);
       if (d < H) s += sv[i] * W[(d * invStep) | 0];
     }
     // evidence links: closeness beyond the distance the evidence itself expects earns nothing more
     for (let i = 0, ne = this.nEvSub, { fa, fb, fw, fg, K } = this; i < ne; i++) {
-      const d = Math.abs(uX[fa[i]] - uX[fb[i]]);
+      const d = dist(fa[i], fb[i]);
       if (d < H) { const e = d - fg[i]; s += fw[i] * K[e > 0 ? (e * invStep) | 0 : 0]; }
     }
     for (let i = 0, nc = this.nConf, { ca, cb, cw, K } = this; i < nc; i++) {
-      const d = Math.abs(uX[ca[i]] - uX[cb[i]]);
+      const d = dist(ca[i], cb[i]);
       if (d < H) s -= cw[i] * K[(d * invStep) | 0];
     }
     return s - pen;
@@ -260,6 +282,34 @@ export class Sampler {
     this.nEv = ne;
   }
 
+  /** Gibbs update of each scaffold topology using the two end windows. */
+  topology(T, enabled = true) {
+    const { lay: l, model: { H } } = this;
+    l.sampled = enabled;
+    for (const s of l.scaffolds()) {
+      if (l.sCount[s] < 3 || (!enabled && !l.circ[s])) continue;
+      const a = l.sHead[s], L = l.sLen[s];
+      this.epoch++; this.nU = this.nIv = 0;
+      this._ends(s, H, 1);
+      this._gather();
+      this._select(1, this._pieces(0, a, -1, 0), true);
+      const delta = this._eval(CUR_SOLO.codes, false, L) - this._eval(CUR_SOLO.codes);
+      const closed = +(enabled && (T > 0 ? this.rng.f() < 1 / (1 + Math.exp(-delta / T)) : delta > 0));
+      if (closed !== l.circ[s]) {
+        this.score += closed ? delta : -delta;
+        this.accepted[closed ? 7 : 8]++;
+        l.circ[s] = closed;
+        for (let b = a; b >= 0; b = l.next[b]) this.quiet[b] = 0;
+      }
+    }
+  }
+
+  _ends(s, radius, bit) {
+    const { sHead, sTail, sLen } = this.lay;
+    this._window(sHead[s], -1, radius, bit);
+    this._window(sTail[s], sLen[s] - radius, sLen[s] + 1, bit);
+  }
+
   /** One heat-bath update centred on bin A at temperature T (T = 0 is greedy). Returns the accepted move type or -1. */
   step(A, nCand, T) {
     const { lay, cand, candPerBin, cs, rng, prD, prB, prMeta } = this, { x, len, sid, next, prev, sHead, sTail, sLen } = lay;
@@ -280,15 +330,17 @@ export class Sampler {
       }
     }
     this.epoch++; this.nU = 0; this.nIv = 0;
+    if (lay.circ[X]) this._ends(X, R, 1);
     this._window(A, x[A] - len[A] / 2 - R, x[A] + len[A] / 2 + R, 1);
-    for (let c = 0; c < nc; c++) { const B = cs[c], h = len[B] / 2 + R; this._window(B, x[B] - h, x[B] + h, 2 << c); }
+    for (let c = 0; c < nc; c++) { const B = cs[c], h = len[B] / 2 + R; if (lay.circ[sid[B]]) this._ends(sid[B], R, 2 << c); this._window(B, x[B] - h, x[B] + h, 2 << c); }
     this._gather();
 
     let n = 0, best = 0;
     const tryAll = (kind, B, sigma, current) => {
-      const base = this._eval(current.codes), set = SETS[kind];
+      const base = this._eval(current.codes, true), set = SETS[kind];
       for (let i = 0; i < set.length; i++) {
-        const d = this._eval(set[i].codes) - base;
+        const keepRing = lay.circ[X] && (kind === 2 || kind === 3 || set[i].type === 0);
+        const d = this._eval(set[i].codes, false, keepRing ? sLen[X] : 0) - base;
         prD[n] = d; prB[n] = B; prMeta[n++] = kind | (sigma << 3) | (i << 4);
         if (d > best) best = d;
       }
@@ -333,7 +385,9 @@ export class Sampler {
     if (pick < 0 || prD[pick] === 0) { if (this.quiet[A] < MAX_QUIET) this.quiet[A]++; return -1; }
 
     const kind = prMeta[pick] & 7, B = prB[pick], move = SETS[kind][prMeta[pick] >> 4], nPieces = this._pieces(kind, A, B, (prMeta[pick] >> 3) & 1);
+    const keepRing = lay.circ[X] && (kind === 2 || kind === 3 || move.type === 0);
     lay.apply(this.pHead, this.pTail, nPieces, move.codes, move.codes.length, X, kind === 1 || kind === 4 ? sid[B] : -1);
+    if (keepRing) lay.circ[sid[A]] = 1;
     this.score += prD[pick];
     this.accepted[move.type]++;
     for (const b of B < 0 ? [A] : [A, B]) {

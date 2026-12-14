@@ -7,7 +7,7 @@ static site.
 
 ```
 npm install && npm run build       # → dist/  (static site: index.html, vendor/, example/)
-npm test                           # 19 tests: engine, I/O, evidence, export, polish
+npm test                           # engine, I/O, evidence, export, polish
 npm run test:ui                    # browser smoke test of the built page (Playwright)
 npx instagraal-web serve           # dist/ + compute on this machine, http://127.0.0.1:8787
 npx instagraal-web scaffold fragments_list.txt abs_fragments_contacts_weighted.txt assembly.fa \
@@ -91,9 +91,27 @@ runs of markers, which can fall inside a chimeric input contig. A lone marker on
 lost by cutting there), the links spanning it and each map's verdict; weakest first, with View and Cut. Exported
 as `joins.csv`.
 
-**Circular scaffolds** are detected after the fact: a scaffold longer than twice the horizon whose two ends
-contact each other at more than twice the model's expectation for closing the circle is flagged in the audit,
-the ribbon and the AGP.
+**Circular scaffolds.** Enable **Sample circular scaffolds** or pass `--circular`. Each sweep samples
+open or closed topology independently for each scaffold with at least three bins. Closed scaffolds use
+the shorter arc for contacts, evidence and map conflicts. The expected penalty integrates over separations
+up to half the circumference. Inversions and relocations preserve a ring. Splitting or joining opens it.
+A final zero-temperature update follows polishing. Sessions, AGP and FASTA retain sampled topology.
+With sampling off, the original end-contact check still flags likely rings in the audit and AGP.
+
+**Repeated fragments.** Load a file named `repeats.tsv` alongside the contact files. Each row gives
+a contig name, zero-based start, exclusive end and total copy count (2–64), separated by spaces or tabs.
+
+```text
+contig  start  end    copies
+ctg12   2000   6000   3
+```
+
+Intervals on the same contig must be disjoint. The original stays in place at initialization and each
+extra copy starts as a separate scaffold. All copies can move independently. Contacts are divided
+by overlap length and shared equally among copies so the input contact mass is conserved. This is an
+approximation for ambiguous reads. Use a bin size fine enough to resolve repeat boundaries.
+Evidence can address a copy by its alias (e.g. `ctg12#2000-6000#2`). Unqualified names refer to the
+original. Reload the same table when opening a session. AGP and FASTA use the original sequence.
 
 **Coarse to fine.** Layouts are stored as runs of contig sequence, not bin lists, so a layout survives a
 change of bin size: scaffold coarse, re-bin finer keeping the layout, run a few more sweeps (`--refine-kb`).
@@ -102,8 +120,13 @@ Sessions written at one bin size reopen at another.
 **Gap sizes.** Where an optical map or a related genome (any map in base pairs) spans a join, the AGP and
 FASTA carry the measured gap (`N`, evidence `proximity_ligation;map`) instead of 100 bp of unknown size.
 
-**Chains and pyramids (CLI).** `--chains N` runs N seeds as parallel processes and keeps the best score;
-`--pyramid F` scaffolds first with bins F times larger, then re-bins to the requested size and continues.
+**Parallel chains and coarse-first runs.** In browser worker mode, set **Parallel chains** (1–8)
+to run consecutive seeds. Each worker holds its own copy of the data. The page shows the first chain
+during the run, then keeps the worker with the highest final score for export and further edits.
+Pause retains the displayed chain. For loaded files, set **Coarse bin multiplier** above 1 before
+the first sweep. The page runs the chosen sweeps at the larger bin size, then automatically restores
+the requested resolution and runs **Refinement sweeps**. The CLI equivalents are `--chains N`,
+`--pyramid F` and `--refine-sweeps N`.
 
 **Low-coverage bins merge into their neighbour** at load time instead of being dropped and re-inserted.
 
@@ -124,6 +147,9 @@ graph in which scaffolds form territories; a scaffold ribbon; the joins table; c
 | `fragments_list.txt` + `abs_fragments_contacts_weighted.txt` | GRAAL / instaGRAAL / hicstuff. Bin by kb or by fragments (upstream level L = 3^L fragments) |
 | `.pairs` / `.pairs.gz` | sizes from `#chromsize` header, a `.fai` / `chrom.sizes`, or the FASTA |
 | `.cool` / `.mcool` | read with h5wasm (fetched on demand; needs the site served over http). For `.mcool` the finest resolution not finer than the bin size is used |
+| `.hic` | Juicer versions 6–9, raw observed BP counts. Uses the largest stored BP resolution at or below the requested bin size, or the finest available. URL inputs work best with HTTP range support. |
+| `.bam`, `.sam`, `.sam.gz` | As contacts, requires a reference dictionary and uses the first mapped primary mate once per pair. As evidence, accepts paired links, query-grouped split alignments or contig-to-reference placements. Skips unmapped, secondary, QC-failed, duplicate and zero-MAPQ records. |
+| `repeats.tsv` | Optional copy counts for repeated intervals, loaded with the contact data. |
 | 7-column pixel text | `cooler dump --join file.cool` |
 | FASTA (uncompressed) | optional, enables sequence export |
 
@@ -152,14 +178,10 @@ which chromosome and roughly where, not which bin is next. Its value is in catch
 
 ## Limits
 
-- Duplicated (repeat) fragments, present upstream, are not modelled.
-- Circular scaffolds are detected, not sampled: distances stay linear during scaffolding.
 - The map veto is weak by design (`VETO` in `engine.js`); its weight and the default evidence strengths are tuned on simulations only.
 - A chimeric junction inside a bin cannot be resolved at that bin size; re-bin finer around it.
-- The coarse-to-fine schedule and parallel chains exist in the CLI only; in the page, re-binning is a button. Cost per bin grows with the horizon (default 32 bins).
-- `.hic` is not read. `.cool` reading is tested in Node and in Chrome served over http, not on claude.ai-hosted pages.
-- XMAP side detection relies on the key file; BAM is not parsed (convert alignments to PAF).
-- Each engine is single-threaded (the CLI can run several as chains), and WebGPU is not used: after the incremental rewrite the hot loop
+- XMAP side detection relies on the key file.
+- Each engine is single-threaded (the browser and CLI can run several chains), and WebGPU is not used: after the incremental rewrite the hot loop
   is short irregular gathers, which is a poor fit for it.
 - A page hosted on claude.ai cannot open WebSockets, so the server mode needs the page served by
   `instagraal-web serve`. By default the server binds to 127.0.0.1 and reads only inside `--data`; put TLS and

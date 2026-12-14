@@ -159,8 +159,15 @@ test('a ring is reported as circular, a rod is not', async () => {
     for (let i = 0; i < n; i += 7) lines.push(`c\t${i * 10}\t${i * 10 + 10}\td\t0\t10\t1`, `c\t${i * 10}\t${i * 10 + 10}\td\t10\t20\t1`);
     const dir = await mkdtemp(join(tmpdir(), 'igw-'));
     await writeFile(join(dir, 'm.bg2'), lines.join('\n') + '\n');
-    const { last, out } = await drive(Engine, nodeEnv({ dataRoot: dir, outDir: dir }), [{ type: 'load', files: [{ name: 'm.bg2', ref: { path: 'm.bg2' } }], opts: { binBp: 10, covZ: 0 } }, { type: 'report' }, { type: 'export', what: 'agp' }]);
+    const { engine, last, out } = await drive(Engine, nodeEnv({ dataRoot: dir, outDir: dir }), [{ type: 'load', files: [{ name: 'm.bg2', ref: { path: 'm.bg2' } }], opts: { binBp: 10, covZ: 0 } }, { type: 'report' }, { type: 'export', what: 'agp' }]);
     assert.equal(last('report').circular.length, +ring, `ring=${ring}`);
+    engine.sampler.topology(0);
+    assert.equal(engine.lay.circ[engine.lay.sid[0]], +ring);
+    const score = engine.sampler.score;
+    engine._rescore();
+    assert.ok(Math.abs(score - engine.sampler.score) < 1e-5);
+    engine.on_report();
+    assert.equal(last('report').circular.length, +ring);
     assert.equal(/topology=circular/.test(out.find((m) => m.name === 'scaffolds.agp').parts[0]), ring);
   }
 });

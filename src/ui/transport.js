@@ -14,14 +14,76 @@ import { browserEnv } from './env.js';
 export function connect(kind, onMessage, url) {
   if (kind === 'remote') return remote(url, onMessage);
   try {
-    const src = URL.createObjectURL(new Blob([`self.__BASE__=${JSON.stringify(location.href)};`, __WORKER_SRC__], { type: 'text/javascript' })), worker = new Worker(src);
-    worker.onmessage = (e) => onMessage(e.data);
-    worker.onerror = (e) => onMessage({ type: 'error', message: e.message || 'The compute worker stopped.' });
-    return Promise.resolve({ kind: 'worker', send: (msg) => worker.postMessage(msg), close: () => { worker.terminate(); URL.revokeObjectURL(src); } });
+    const src = URL.createObjectURL(new Blob([`self.__BASE__=${JSON.stringify(location.href)};`, __WORKER_SRC__], { type: 'text/javascript' }));
+    return Promise.resolve(pool(src, onMessage));
   } catch {
     const engine = new Engine((msg) => onMessage(msg), browserEnv(10, location.href));
     return Promise.resolve({ kind: 'page', send: (msg) => { engine.handle(msg); }, close: () => engine.handle({ type: 'pause' }) });
   }
+}
+
+/** Keep the winning worker itself, so exports, edits and further sweeps share its exact state. */
+function pool(src, receive) {
+  const workers = new Set();
+  let batch = null;
+  function spawn() {
+    const worker = new Worker(src);
+    workers.add(worker);
+    worker.onmessage = e => handle(worker, e.data);
+    worker.onerror = e => handle(worker, { type: 'error', message: e.message || 'The compute worker stopped.' });
+    return worker;
+  }
+  let primary = spawn();
+  function discardOthers() {
+    for (const w of workers) if (w !== primary) { w.terminate(); workers.delete(w); }
+    batch = null;
+  }
+  function handle(w, m) {
+    if (!workers.has(w)) return;
+    if (!batch) { if (w === primary) receive(m); return; }
+    if (m.type === 'error') {
+      primary.postMessage({ type: 'pause' });
+      discardOthers();
+      receive(m);
+    } else if (m.type === 'fork') {
+      const { request } = batch;
+      try {
+        for (let i = 1; i < request.chains; i++) {
+          const child = spawn();
+          child.postMessage({ type: 'clone', data: m.data, seed: m.data.params.seed + i });
+          child.postMessage(request);
+        }
+        primary.postMessage(request);
+      } catch (e) { handle(primary, { type: 'error', message: e.message }); }
+    } else if (m.type === 'done') {
+      batch.results.set(w, m);
+      if (batch.results.size !== workers.size) return;
+      const results = [...workers].map(worker => batch.results.get(worker));
+      const best = results.reduce((a, b) => b.score > a.score ? b : a);
+      primary = [...workers][results.indexOf(best)];
+      discardOthers();
+      primary.postMessage({ type: 'refresh' });
+      receive({ ...best, chains: results.map(({ seed, score }) => ({ seed, score })) });
+    } else if (w === primary && !(m.type === 'stats' && m.final)) receive(m);
+  }
+  return {
+    kind: 'worker',
+    send(msg) {
+      if (msg.type === 'run' && msg.chains > 1 && !batch) {
+        batch = { request: msg, results: new Map() };
+        primary.postMessage({ type: 'fork' });
+      } else if (batch && msg.type === 'pause') {
+        const finished = batch.results.has(primary);
+        discardOthers();
+        primary.postMessage({ type: 'pause' });
+        primary.postMessage({ type: 'refresh' });
+        if (finished) receive({ type: 'progress', label: '', frac: 1 });
+      } else if (batch && msg.type !== 'frame' && msg.type !== 'report') {
+        for (const w of workers) w.postMessage(msg);
+      } else primary.postMessage(msg);
+    },
+    close() { for (const w of workers) w.terminate(); workers.clear(); URL.revokeObjectURL(src); },
+  };
 }
 
 const CHUNK = 1 << 22;

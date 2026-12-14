@@ -1,3 +1,6 @@
+import { loadHic } from './hic.js';
+import { expandRepeats } from './repeats.js';
+import { loadAlignments, alignmentEvidence } from './alignments.js';
 import { Rng } from './rng.js';
 import { loadGraal, loadPairs, loadBg2, loadSizes, loadCooler, indexFasta } from './io.js';
 import { remapCSR } from './sparse.js';
@@ -13,11 +16,14 @@ const CAND_PER_BIN = 12, MAX_BEADS = 2400, BEAD_LINKS = 5, REPORT_ROWS = 400;
 // weight of a complete map's veto on mixing groups, per unit of its strength. Kept at 1 so that a single
 // mis-scored marker cannot eject its bin; raise it for maps you trust more than the contact data.
 const VETO = 1;
-export const DEFAULTS = { sweeps: 30, nCand: 4, t0: 1, t1: 0.05, refit: true, polish: true, horizonBins: 32, explode: false, seed: 1 };
+export const DEFAULTS = { sweeps: 30, nCand: 4, t0: 1, t1: 0.05, refit: true, polish: true, horizonBins: 32, explode: false, circular: false, seed: 1 };
 
 const gz = (name) => /\.gz$/i.test(name);
 const role = (name) => {
   const base = name.toLowerCase().replace(/\.gz$/, '');
+  if (/\.hic$/.test(base)) return 'hic';
+  if (/\.(sam|bam)$/.test(base)) return base.slice(-3);
+  if (/(^|[._-])repeats?\.(bed|tsv|txt)$/.test(base)) return 'repeats';
   if (/fragments_list/.test(base)) return 'fragments';
   if (/abs_fragments_contacts/.test(base)) return 'contacts';
   if (/\.pairs$/.test(base)) return 'pairs';
@@ -45,7 +51,7 @@ export class Engine {
    * except the three that must reach a running sampler at once.
    */
   handle(msg) {
-    const go = async () => { try { await this[`on_${msg.type}`](msg); } catch (err) { this.running = false; this.post({ type: 'error', message: err.message }); } };
+    const go = async () => { try { await this[`on_${msg.type}`](msg); } catch (err) { this.running = this.scheduling = false; this.post({ type: 'error', message: err.message }); } };
     return msg.type === 'pause' || msg.type === 'params' || msg.type === 'frame' ? go() : (this.queue = this.queue.then(go));
   }
 
@@ -56,7 +62,7 @@ export class Engine {
   async on_synth({ opts }) {
     this.progress('Simulating genome and Hi-C library');
     await this.env.tick();
-    this.files = []; this.loaded = null;
+    this.fine = null; this.files = []; this.loaded = null;
     const ds = synthesize(opts);
     this.evidence = ds.evidence.map((e) => ({ id: this.nextId++, synthetic: true, strength: STRENGTH[e.kind], enabled: true, ...e }));
     this._setData(ds);
@@ -64,8 +70,13 @@ export class Engine {
 
   /** files: [{ name, ref }] where ref is whatever the env understands (a File, { url }, or a server { path }). */
   async on_load({ files, opts }) {
-    this.files = files; this.loaded = { files, opts };
-    const ds = await this._read(opts);
+    const previous = this.files;
+    this.files = files;
+    this.fastaIndex = null;
+    let ds;
+    try { ds = await this._read(opts); }
+    catch (err) { this.files = previous; this.fastaIndex = null; throw err; }
+    this.fine = null; this.loaded = { files, opts };
     this.evidence = this.evidence.filter((e) => !e.synthetic);
     this._setData(ds);
   }
@@ -76,7 +87,10 @@ export class Engine {
     const open = (f) => this.env.stream(f.ref, gz(f.name)), size = (f) => this.env.source(f.ref).size;
     const bytes = (f) => { let last = 0; return (b) => { if (b - last > 1 << 22) { last = b; this.progress(`Reading ${f.name}`, gz(f.name) ? -1 : b / size(f)); } }; };
     let ds;
+    if ((by.pairs || by.bam || by.sam) && !(opts.binBp > 0)) throw new Error('Choose a positive bin size in kb for paired reads.');
     if (by.fragments && by.contacts) ds = await loadGraal(open(by.fragments), open(by.contacts), opts, bytes(by.contacts));
+    else if (by.hic) ds = await loadHic(this.env.source(by.hic.ref), opts, f => this.progress('Reading ' + by.hic.name, f));
+    else if (by.sam || by.bam) ds = await loadAlignments(open(by.sam ?? by.bam), by.sam ? 'sam' : 'bam', opts);
     else if (by.pairs) {
       let sizes = by.sizes ? await loadSizes(open(by.sizes)) : null;
       if (!sizes && by.fasta && !gz(by.fasta.name)) {
@@ -90,7 +104,8 @@ export class Engine {
       const h5 = await this.env.h5(by.cooler.ref);
       try { ds = loadCooler(h5.file, opts, (frac) => this.progress(`Reading ${by.cooler.name}`, frac)); } finally { h5.close(); }
     } else if (by.bg2) ds = await loadBg2(open(by.bg2), opts, bytes(by.bg2));
-    else throw new Error('Unrecognised input. Provide fragments_list.txt + abs_fragments_contacts_weighted.txt, a .pairs file, a .cool/.mcool file, or 7-column pixel text (cooler dump --join).');
+    else throw new Error('Unrecognised input. Provide fragments_list.txt + abs_fragments_contacts_weighted.txt, a .hic, paired BAM/SAM, a .pairs file, a .cool/.mcool file, or 7-column pixel text (cooler dump --join).');
+    if (by.repeats) ds = await expandRepeats(ds, open(by.repeats));
     if (ds.n < 2) throw new Error('The contact map has fewer than two bins. Choose a smaller bin size.');
     return ds;
   }
@@ -134,8 +149,10 @@ export class Engine {
   async on_rebin({ opts }) {
     if (!this.loaded || this.running) return;
     const keep = namedRuns(this.ds, this.lay.snapshot()), sweep = this.sweep;
-    this.loaded.opts = { ...this.loaded.opts, ...opts };
-    this._setData(await this._read(this.loaded.opts), keep);
+    const target = { ...this.loaded.opts, ...opts };
+    const ds = await this._read(target);
+    this.loaded.opts = target;
+    this._setData(ds, keep);
     this.sweep = this.trace[0].sweep = sweep;
     this._stats(true);
   }
@@ -150,8 +167,8 @@ export class Engine {
       if (f === key) continue;
       this.progress(`Reading ${f.name}`);
       const kind = f.kind ?? guessKind(f.name);
-      if (kind === 'paf' && !this.ds) throw new Error('Load the contact data before PAF alignments: contig names decide how a PAF is read.');
-      const raws = kind === 'xmap' ? await parseXmap(open(f), key && open(key)) : kind === 'paf' ? await parsePaf(open(f), isContig) : kind === 'links' ? await parseLinks(open(f)) : await parseMapTable(open(f), kind === 'optical');
+      if (['paf', 'bam', 'sam'].includes(kind) && !this.ds) throw new Error('Load the contact data before alignments so contig names can be matched.');
+      const raws = kind === 'bam' || kind === 'sam' ? await alignmentEvidence(open(f), kind, isContig) : kind === 'xmap' ? await parseXmap(open(f), key && open(key)) : kind === 'paf' ? await parsePaf(open(f), isContig) : kind === 'links' ? await parseLinks(open(f)) : await parseMapTable(open(f), kind === 'optical');
       if (!raws.some((r) => (r.type === 'links' ? r.a.length : r.ctg.length))) throw new Error(`No usable records in ${f.name}. Check the file type and that its contig names match the assembly.`);
       for (const raw of raws) {
         const e = { id: this.nextId++, name: raws.length > 1 ? `${f.name} (${raw.type})` : f.name, kind: raw.type, raw, strength: Number(f.strength) || STRENGTH[raw.type], enabled: true };
@@ -220,12 +237,31 @@ export class Engine {
 
   on_params({ params }) { Object.assign(this.params, params); }
 
-  on_pause() { this.running = false; }
+  on_pause() { this.pauseRequested = true; this.running = false; }
 
-  async on_run({ params }) {
+  async on_run({ params, pyramid = 1, refine = 6 }) {
+    if (!this.ds || this.running) return;
+    this.pauseRequested = false;
+    this.scheduling = !!this.fine || !!(this.loaded && !this.sweep && pyramid > 1);
+    if (this.loaded && !this.sweep && pyramid > 1 && !this.fine) {
+      const opts = this.loaded.opts;
+      this.progress('Preparing coarse bins');
+      await this.on_rebin({ opts: { binBp: opts.binBp * pyramid, fragsPerBin: opts.fragsPerBin * pyramid } });
+      this.fine = { opts, refine };
+    }
+    await this._pass(params);
+    if (!this.fine || this.paused) return;
+    const { opts, refine: extra } = this.fine;
+    this.progress('Refining at the requested bin size');
+    await this.on_rebin({ opts });
+    this.fine = null; this.scheduling = false;
+    await this._pass({ ...params, t0: params.t1, sweeps: this.sweep + extra });
+  }
+
+  async _pass(params) {
     if (!this.ds || this.running) return;
     Object.assign(this.params, params);
-    this.running = true;
+    this.running = !this.pauseRequested;
     const { sampler, order } = this, t0 = performance.now(), stepsAtStart = sampler.steps;
     let lastStats = 0;
     while (this.running && this.sweep < this.params.sweeps) {
@@ -238,19 +274,31 @@ export class Engine {
           if (q && (sampler.rng.u32() & ((1 << q) - 1))) continue;   // settled bins are revisited with probability 2^-q
           if (sampler.step(A, p.nCand, this.t) >= 0) this.layoutDirty = true;
         }
-        if (this.cursor === order.length) { this.sweep++; if (p.refit) this._refit(); this._trace(); break; }
+        if (this.cursor === order.length) {
+          this.sweep++;
+          if (p.circular || this.lay.sampled) { sampler.topology(this.t, p.circular); this.layoutDirty = true; }
+          if (p.refit) this._refit();
+          this._trace();
+          break;
+        }
       } while (performance.now() < sliceEnd);
       const now = performance.now();
       if (now - lastStats > 120) { lastStats = now; this.rate = (sampler.steps - stepsAtStart) / (now - t0) * 1000; this._stats(false); }
       await this.env.tick();
     }
     const finished = this.running;
+    this.paused = !finished;
+    if (!finished) this.scheduling = false;
     this.running = false;
     // tidy-up on completion: single-bin polish, then cut any join a map contradicts (evidence only attracts
     // during sampling, so a map cannot veto a join there)
-    const tidy = finished && this.params.polish, cuts = tidy ? (this._polish(), this._reconcile()) : 0;
+    const tidy = finished && !this.fine && this.params.polish, cuts = tidy ? (this._polish(), this._reconcile()) : 0;
+    if (finished && this.params.circular) {
+      sampler.topology(0);
+      this.layoutDirty = true;
+    }
     this._stats(true);
-    if (finished) this.post({ type: 'done', edits: tidy ? this.lastEdits : null, cuts });
+    if (finished && !this.fine) this.post({ type: 'done', score: sampler.score, seed: this.params.seed, edits: tidy ? this.lastEdits : null, cuts });
   }
 
   _refit() {
@@ -266,6 +314,7 @@ export class Engine {
   }
 
   _stats(final) {
+    if (final && this.scheduling) return;
     const snap = this.lay.snapshot(), s = this.sampler;
     this.post({
       type: 'stats', final, running: this.running, sweep: this.sweep, sweeps: this.params.sweeps, progress: this.order.length ? Math.min(this.cursor, this.order.length) / this.order.length : 1,
@@ -283,7 +332,7 @@ export class Engine {
       if (this.dpos?.length !== this.ds.n) this.dpos = new Int32Array(this.ds.n);
       for (let p = 0; p < this.ds.n; p++) this.dpos[this.snap.order[p]] = p;
       const { order, oris, counts } = this.snap;
-      this.post({ type: 'layout', order: order.slice(), oris: oris.slice(), counts: counts.slice() });
+      this.post({ type: 'layout', order: order.slice(), oris: oris.slice(), counts: counts.slice(), circular: this.snap.circular.slice() });
     }
     // snap the window to whole bins and never use more than one texel per bin, so zoomed-in bins render as solid cells
     x0 = Math.floor(x0); y0 = Math.floor(y0);
@@ -356,7 +405,11 @@ export class Engine {
 
   on_restore({ session }) {
     if (!this.ds) return;
-    if (session.scaffolds) this.lay.restore(layoutFromRuns(this.ds, session.scaffolds, this.index));
+    if (session.scaffolds) {
+      const missing = session.scaffolds.some(s => s.runs.some(r => /#\d+-\d+#\d+$/.test(r.ctg) && !this.index.byName.has(r.ctg)));
+      if (missing) throw new Error('Load the same repeats table before restoring this session.');
+      this.lay.restore(layoutFromRuns(this.ds, session.scaffolds, this.index));
+    }
     else if (session.n === this.ds.n) this.lay.restore(session.layout);
     else throw new Error(`This older session has ${session.n} bins but the loaded data has ${this.ds.n}. Load the same data with the same bin size first.`);
     this.layoutDirty = true;

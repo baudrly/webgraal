@@ -18,7 +18,7 @@ const MIN_PAIRS = 12;   // bin pairs needed before a distance class is trusted
  * so bin sizes cancel in W and the zero-count term depends on scaffold lengths only.
  */
 export function fitModel(ds, lay, horizonBins) {
-  const { n, binLen: len, csr: { rowPtr, col, val } } = ds, { sid, x, next, sHead } = lay;
+  const { n, binLen: len, csr: { rowPtr, col, val } } = ds, { sid } = lay;
   let total = 0;
   for (let i = 0; i < n; i++) total += len[i];
   const m = total / n, h0 = horizonBins * m, dMin = m / 4, logMin = Math.log(dMin), kLog = NB / (Math.log(h0) - logMin);
@@ -26,14 +26,14 @@ export function fitModel(ds, lay, horizonBins) {
   const cnt = new Float64Array(NB), pairs = new Float64Array(NB), dist = new Float64Array(NB);
   let interSum = 0, interNnz = 0, integer = true, best = new Float32Array(n);
   for (let u = 0; u < n; u++) {
-    const su = sid[u], xu = x[u];
+    const su = sid[u];
     let top = 0;
     for (let k = rowPtr[u], e = rowPtr[u + 1]; k < e; k++) {
       const c = val[k], w = col[k];
       if (c > top) top = c;
       if (w < u) continue;
       if (sid[w] !== su) { interSum += c; interNnz++; if (integer && c !== Math.floor(c)) integer = false; continue; }
-      const d = Math.abs(x[w] - xu);
+      const d = lay.distance(u, w);
       if (d < h0) cnt[cls(d)] += c;
     }
     best[u] = top;
@@ -41,14 +41,10 @@ export function fitModel(ds, lay, horizonBins) {
   let sq = 0;
   for (const s of lay.scaffolds()) {
     sq += lay.sLen[s] * lay.sLen[s];
-    for (let u = sHead[s]; u >= 0; u = next[u]) {
-      for (let w = next[u]; w >= 0; w = next[w]) {
-        const d = x[w] - x[u];
-        if (d >= h0) break;
-        const a = len[u] * len[w] / (m * m), b = cls(d);
-        pairs[b] += a; dist[b] += a * d;
-      }
-    }
+    lay.pairsWithin(s, h0, (u, w, d) => {
+      const a = len[u] * len[w] / (m * m), b = cls(d);
+      pairs[b] += a; dist[b] += a * d;
+    });
   }
   // inter-scaffold rate; for sparse integer counts use the zero fraction, which is robust to the minority of
   // "inter" pixels that are really unscaffolded neighbours
@@ -118,21 +114,26 @@ export function fitModel(ds, lay, horizonBins) {
     const t = Math.min(L / 2 * invStep, top), k = Math.min(t | 0, top - 1);
     return (G1[k] + (t - k) * (G1[k + 1] - G1[k])) * invM2;
   };
+  // On a ring each separation below L/2 has L possible origins.
+  const ringE = (L) => {
+    const t = Math.min(L / 2 * invStep, top), k = Math.min(t | 0, top - 1);
+    return L * (G0[k] + (t - k) * (G0[k + 1] - G0[k])) * invM2;
+  };
   const curve = Array.from({ length: 48 }, (_, i) => { const s = dMin * Math.pow(h0 / dMin, i / 47); return [s, f(s)]; });
-  return { m, v, H, step, invStep, W, E, wrap, alpha, raw, curve, f1: f(m) };
+  return { m, v, H, step, invStep, W, E, ringE, wrap, alpha, raw, curve, f1: f(m) };
 }
 
 /** Full score of a layout under a model; O(nnz). The sampler tracks this incrementally. */
 export function fullScore(ds, lay, model) {
-  const { n, csr: { rowPtr, col, val } } = ds, { sid, x } = lay, { W, H, invStep, E } = model;
+  const { n, csr: { rowPtr, col, val } } = ds, { sid } = lay, { W, H, invStep, E } = model;
   let s = 0;
   for (let u = 0; u < n; u++) {
-    const su = sid[u], xu = x[u];
+    const su = sid[u];
     for (let k = rowPtr[u], e = rowPtr[u + 1]; k < e; k++) {
       const w = col[k];
-      if (w > u && sid[w] === su) { const d = Math.abs(x[w] - xu); if (d < H) s += val[k] * W[(d * invStep) | 0]; }
+      if (w > u && sid[w] === su) { const d = lay.distance(u, w); if (d < H) s += val[k] * W[(d * invStep) | 0]; }
     }
   }
-  for (const id of lay.scaffolds()) s -= E(lay.sLen[id]);
+  for (const id of lay.scaffolds()) s -= (lay.circ[id] ? model.ringE : E)(lay.sLen[id]);
   return s;
 }

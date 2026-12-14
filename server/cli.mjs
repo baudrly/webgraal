@@ -15,13 +15,15 @@ const USAGE = `instaGRAAL web
 
   instagraal-web scaffold FILE... [options]
       Scaffold without a browser. FILEs: fragments_list.txt + abs_fragments_contacts_weighted.txt,
-      a .pairs[.gz] file (optionally with .fai / chrom.sizes), a .cool / .mcool, or 7-column
+      a .hic, paired BAM/SAM, a .pairs[.gz] file (optionally with .fai / chrom.sizes), a .cool / .mcool, or 7-column
       pixel text; add the assembly FASTA to also write scaffolds.fa.
 
+      --circular           sample circular and linear topology per scaffold
+      repeats.tsv          optional input with contig, start, end and total copy count
       --evidence FILE      extra evidence, repeatable: genetic map or placement table, Bionano .xmap
                            (list its _key.txt too), .paf (transcripts, long reads, or contigs against
                            a reference), or a link table. Append :kind to force map, optical, xmap,
-                           paf or links, and @X to set its strength (e.g. markers.tsv:map@2)
+                           paf, bam, sam or links, and @X to set its strength (e.g. markers.tsv:map@2)
       --pyramid F          coarse to fine: scaffold first with bins F times larger, then re-bin to the
                            requested size keeping the layout and run --refine-sweeps more
       --refine-kb N        afterwards re-bin at N kb keeping the layout, and run --refine-sweeps more
@@ -52,7 +54,7 @@ const { values: o, positionals: [command, ...files] } = parseArgs({
     sweeps: { type: 'string', default: String(DEFAULTS.sweeps) }, candidates: { type: 'string', default: String(DEFAULTS.nCand) }, horizon: { type: 'string', default: String(DEFAULTS.horizonBins) },
     t0: { type: 'string', default: String(DEFAULTS.t0) }, t1: { type: 'string', default: String(DEFAULTS.t1) }, seed: { type: 'string', default: String(DEFAULTS.seed) },
     evidence: { type: 'string', multiple: true, default: [] }, 'refine-kb': { type: 'string' }, pyramid: { type: 'string', default: '1' }, chains: { type: 'string', default: '1' }, 'refine-sweeps': { type: 'string', default: '6' },
-    'contig-trust': { type: 'string', default: '1' }, explode: { type: 'boolean', default: false }, 'no-refit': { type: 'boolean', default: false }, 'no-polish': { type: 'boolean', default: false },
+    'contig-trust': { type: 'string', default: '1' }, circular: { type: 'boolean', default: false }, explode: { type: 'boolean', default: false }, 'no-refit': { type: 'boolean', default: false }, 'no-polish': { type: 'boolean', default: false },
   },
 });
 
@@ -87,7 +89,7 @@ if (command === 'serve') {
     else if (m.type === 'saved') console.log(`wrote ${join(outDir, m.name)}`);
   }, nodeEnv({ dataRoot: '/', outDir }));
   const ref = (f) => ({ name: basename(f), ref: { path: resolve(f) } }), sweeps = Number(o.sweeps);
-  const evidence = o.evidence.map((spec) => { const [, f, kind, strength] = spec.match(/^(.*?)(?::(map|optical|xmap|paf|links))?(?:@([\d.]+))?$/); return { ...ref(f), kind, strength }; });
+  const evidence = o.evidence.map((spec) => { const [, f, kind, strength] = spec.match(/^(.*?)(?::(map|optical|xmap|paf|bam|sam|links))?(?:@([\d.]+))?$/); return { ...ref(f), kind, strength }; });
   // resolution schedule: an optional coarse first pass, the requested bins, then an optional finer pass
   const target = { binBp: Number(o['bin-kb']) * 1000, fragsPerBin: Number(o['frags-per-bin']) }, coarse = Math.max(1, Number(o.pyramid));
   const finer = [...(coarse > 1 ? [target] : []), ...(o['refine-kb'] ? [{ binBp: Number(o['refine-kb']) * 1000, fragsPerBin: 0 }] : [])];
@@ -95,7 +97,7 @@ if (command === 'serve') {
     { type: 'load', files: files.map(ref), opts: { binBp: target.binBp * coarse, fragsPerBin: target.fragsPerBin * coarse, covZ: Number(o['cov-z']) } },
     ...(evidence.length ? [{ type: 'evidence_add', files: evidence }] : []),
     { type: 'evidence_set', id: 0, strength: Number(o['contig-trust']) },
-    { type: 'init', params: { explode: o.explode, horizonBins: Number(o.horizon), seed: Number(o.seed) } },
+    { type: 'init', params: { explode: o.explode, circular: o.circular, horizonBins: Number(o.horizon), seed: Number(o.seed) } },
     { type: 'run', params: { sweeps, nCand: Number(o.candidates), t0: Number(o.t0), t1: Number(o.t1), refit: !o['no-refit'], polish: !o['no-polish'] } },
     ...finer.map((opts, k) => [{ type: 'rebin', opts }, { type: 'run', params: { sweeps: sweeps + (k + 1) * Number(o['refine-sweeps']), t0: Number(o.t1) } }]).flat(),
     { type: 'report' },

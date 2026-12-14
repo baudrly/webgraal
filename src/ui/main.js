@@ -78,15 +78,22 @@ function onMessage(m) {
     case 'evidence': onEvidence(m.sources); break;
     case 'report': onReport(m); break;
     case 'reconciled': toast(m.cuts ? `Made ${plural(m.cuts, 'cut')} where a map contradicts a scaffold.` : 'No scaffold is contradicted by a map.'); break;
-    case 'done': toast(m.edits === null ? 'Scaffolding finished.' : `Scaffolding finished. Polish corrected ${plural(m.edits, 'single bin')}${m.cuts ? ` and made ${plural(m.cuts, 'cut')} where a map contradicts a scaffold` : ''}.`); break;
+    case 'done':
+      if (!m.chains) $('chainNote').textContent = 'Each chain uses one worker and a copy of the data. The highest score wins.';
+      state.chains = m.chains;
+      if (m.chains) {
+        state.pending = false; state.layout = null;
+        $('chainNote').textContent = `Kept seed ${m.seed}. Scores by seed: ` + m.chains.map(c => c.seed + ' → ' + compact(c.score)).join(', ');
+      }
+      toast(m.edits === null ? 'Scaffolding finished.' : `Scaffolding finished. Polish corrected ${plural(m.edits, 'single bin')}${m.cuts ? ` and made ${plural(m.cuts, 'cut')} where a map contradicts a scaffold` : ''}.`); break;
     case 'closed': chip('off', 'Server disconnected'); state.running = false; enable(); break;
-    case 'error': progress('', 1); toast(m.message, true); state.pending = false; enable(); break;
+    case 'error': state.running = false; progress('', 1); toast(m.message, true); state.pending = false; enable(); break;
     default:
   }
 }
 
 function onDataset(m) {
-  state.ds = m; state.layout = null; state.dirty = true;
+  state.ds = m; state.layout = state.report = null; state.dirty = true;
   progress('', 1);
   const s = m.summary;
   $('summary').textContent = `${s.format === 'synthetic' ? 'Simulated genome' : 'Loaded data'}: ${bp(s.totalBp)} in ${compact(s.contigs)} contigs, ${compact(s.n)} bins of ${bp(s.meanBin)}, ${compact(s.pixels)} non-empty map pixels`
@@ -94,6 +101,7 @@ function onDataset(m) {
   $('rAccBox').hidden = $('cAccBox').hidden = !s.hasTruth;
   $('ribbonNote').textContent = s.hasTruth ? 'Colour is the true chromosome; shade runs along it, so a reversed piece shows as a reversed gradient.' : 'Colour is the original contig; shade runs along it.';
   map.setSize(s.n); fold.setData(m);
+  $('schedule').hidden = !s.canRebin;
   $('refineRow').hidden = $('refineBtnRow').hidden = !s.canRebin;
   if (s.canRebin) $('refineKb').value = +(s.meanBin / 2000).toPrecision(2);
   enable();
@@ -135,6 +143,9 @@ function onModel(m) {
 
 function enable() {
   const ready = !!state.ds, run = state.running, s = state.stats;
+  $('pCircular').disabled = run;
+  $('pChains').disabled = run || state.link?.kind !== 'worker';
+  $('pPyramid').disabled = $('pRefine').disabled = run || !!s?.sweep;
   $('run').disabled = !ready;
   $('run').textContent = run ? 'Pause' : s && ready && s.sweep > 0 ? (s.sweep >= s.sweeps ? 'Run more sweeps' : 'Resume scaffolding') : 'Start scaffolding';
   $('reset').disabled = $('polish').disabled = !ready || run;
@@ -191,7 +202,7 @@ function drawRibbon() {
       g.fillRect(x, y, Math.max(wBin, 0.5), bar);
       x += wBin; total += ds.binEnd[b] - ds.binStart[b];
     }
-    g.fillStyle = '#a69fcb'; g.textAlign = 'left'; g.fillText(bp(total) + (state.report?.circular.some((c) => c.scaffold === s + 1) ? '  circular' : ''), x + 8, y + bar / 2);
+    g.fillStyle = '#a69fcb'; g.textAlign = 'left'; g.fillText(bp(total) + (layout.circular?.[s] || (!state.running && state.report?.circular.some((c) => c.scaffold === s + 1)) ? '  circular' : ''), x + 8, y + bar / 2);
     ribbonRows.push({ s, y, bar, scale, labelW });
   }
   if (layout.counts.length > rows) {
@@ -221,7 +232,7 @@ new ResizeObserver(drawRibbon).observe($('ribbon'));
 
 // ───────────────────────── controls ─────────────────────────
 
-const runParams = () => ({ nCand: num('pCand'), t0: num('pT0'), t1: num('pT1'), refit: $('pRefit').checked, polish: $('pPolish').checked });
+const runParams = () => ({ circular: $('pCircular').checked, nCand: num('pCand'), t0: num('pT0'), t1: num('pT1'), refit: $('pRefit').checked, polish: $('pPolish').checked });
 const initParams = () => ({ explode: $('pExplode').checked, horizonBins: num('pHorizon'), seed: num('pSeed'), sweeps: num('pSweeps') });
 
 function simulate() {
@@ -259,9 +270,16 @@ $('load').onclick = () => {
 };
 
 $('run').onclick = () => {
-  if (state.running) { send({ type: 'pause' }); return; }
-  const s = state.stats, sweeps = s && s.sweep >= num('pSweeps') ? s.sweep + num('pSweeps') : num('pSweeps');
-  send({ type: 'run', params: { ...runParams(), sweeps } });
+  if (state.running) {
+    $('chainNote').textContent = 'Pausing the displayed chain and stopping any other workers.';
+    send({ type: 'pause' }); return;
+  }
+  const s = state.stats, sweeps = s && s.sweep < s.sweeps && s.sweep >= num('pSweeps') ? s.sweeps
+    : s && s.sweep >= num('pSweeps') ? s.sweep + num('pSweeps') : num('pSweeps');
+  const count = (id) => Math.min(+$(id).max, Math.max(1, Math.floor(num(id)) || 1));
+  const chains = state.link.kind === 'worker' ? count('pChains') : 1;
+  $('chainNote').textContent = chains > 1 ? `Running ${chains} chains. Showing the first until all finish.` : 'One chain is running.';
+  send({ type: 'run', chains, pyramid: count('pPyramid'), refine: count('pRefine'), params: { ...runParams(), sweeps } });
   state.running = true; enable(); pump();
 };
 $('reset').onclick = () => { state.stats = null; send({ type: 'init', params: initParams() }); };
@@ -309,7 +327,7 @@ const SHOWN = 80;
 
 function onReport(r) {
   state.report = r;
-  const circ = r.circular.length ? ` ${r.circular.map((c) => `Scaffold ${c.scaffold}`).join(', ')} ${r.circular.length > 1 ? 'close' : 'closes'} into a circle: the two ends contact each other.` : '';
+  const circ = r.circular.length ? ` ${r.circular.map((c) => `Scaffold ${c.scaffold}`).join(', ')} ${r.circular.length > 1 ? 'close' : 'closes'} into a circle.` : '';
   $('joinsNote').textContent = `${plural(r.joins, 'join')} between input contigs and ${plural(r.breaks, 'break')} inside them. Weakest Hi-C support first`
     + (r.joins > SHOWN ? `, first ${SHOWN} shown; the joins table export has all.` : '.') + (r.conflicts ? ` A map contradicts the scaffolds in ${plural(r.conflicts, 'place')}.` : '') + circ;
   $('reconcile').hidden = !r.conflicts;

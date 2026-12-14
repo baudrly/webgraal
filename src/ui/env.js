@@ -20,7 +20,12 @@ export function browserEnv(slice, base) {
     tick: () => new Promise((resolve) => { wake = resolve; ch.port2.postMessage(0); }),
     stream: (ref, gz) => (gz ? raw(ref).pipeThrough(new DecompressionStream('gzip')) : raw(ref)),
     source: (ref) => (ref.url
-      ? { size: 0, stream: () => fromUrl(ref.url), read: async (a, b) => new Uint8Array(await (await fetch(ref.url, { headers: { Range: `bytes=${a}-${b - 1}` } })).arrayBuffer()) }
+      ? { size: 0, stream: () => fromUrl(ref.url), read: async (a, b) => {
+          const r = await fetch(ref.url, { headers: { Range: `bytes=${a}-${b - 1}` } });
+          if (!r.ok) throw new Error('Range request failed (HTTP ' + r.status + ').');
+          const data = new Uint8Array(await r.arrayBuffer());
+          return r.status === 206 ? data : data.subarray(a, b);
+        } }
       : { size: ref.size, stream: () => ref.stream(), read: async (a, b) => new Uint8Array(await ref.slice(a, b).arrayBuffer()) }),
     /** Open an HDF5 file (.cool) with h5wasm, loaded on first use from the site's vendor folder. */
     h5: async (ref) => {

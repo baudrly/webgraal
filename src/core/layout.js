@@ -14,6 +14,7 @@ export class Layout {
     this.next = new Int32Array(n); this.prev = new Int32Array(n);
     this.ori = new Int8Array(n).fill(1); this.sid = new Int32Array(n); this.x = new Float64Array(n);
     this.sHead = new Int32Array(n); this.sTail = new Int32Array(n); this.sCount = new Int32Array(n); this.sLen = new Float64Array(n);
+    this.circ = new Uint8Array(n); this.sampled = false;
     this.free = new Int32Array(n); this.nFree = 0; this.nScaf = 0;
     this.buf = new Int32Array(n);
     this.pOff = new Int32Array(8); this.pCnt = new Int32Array(8);
@@ -30,7 +31,7 @@ export class Layout {
 
   _open() {
     const s = this.cur = this.free[--this.nFree];
-    this.nScaf++; this.last = -1; this.cursor = 0; this.sCount[s] = 0;
+    this.circ[s] = 0; this.nScaf++; this.last = -1; this.cursor = 0; this.sCount[s] = 0;
     return s;
   }
 
@@ -79,6 +80,31 @@ export class Layout {
     }
   }
 
+  /** Physical separation on one scaffold. The list itself always stays linear. */
+  distance(a, b) {
+    const d = Math.abs(this.x[a] - this.x[b]), s = this.sid[a];
+    return this.circ[s] ? Math.min(d, this.sLen[s] - d) : d;
+  }
+
+  /** Visit each pair once, including short arcs across the seam. */
+  pairsWithin(s, H, visit) {
+    const L = this.sLen[s];
+    for (let a = this.sHead[s]; a >= 0; a = this.next[a]) {
+      for (let b = this.next[a]; b >= 0; b = this.next[b]) {
+        const d = this.x[b] - this.x[a];
+        if (d >= H || (this.circ[s] && d > L / 2)) break;
+        visit(a, b, d);
+      }
+      if (this.circ[s] && this.x[a] < H) {
+        for (let b = this.sTail[s]; b !== a; b = this.prev[b]) {
+          const d = L - this.x[b] + this.x[a];
+          if (d >= H || d >= L / 2) break;
+          visit(a, b, d);
+        }
+      }
+    }
+  }
+
   /** Scaffold ids, longest first. */
   scaffolds() {
     const { n, sid, sHead, sLen } = this, seen = new Uint8Array(n), ids = [];
@@ -96,19 +122,21 @@ export class Layout {
       for (let b = sHead[s]; b >= 0; b = next[b]) { order[w] = b; oris[w++] = ori[b]; }
     });
     for (const s of ids) if ((acc += sLen[s]) >= total / 2) { n50 = sLen[s]; break; }
-    return { order, oris, counts, n50, longest: sLen[ids[0]], total };
+    return { order, oris, counts, circular: Uint8Array.from(ids, s => this.circ[s]), sampled: this.sampled, n50, longest: sLen[ids[0]], total };
   }
 
   /** Serialise to plain arrays (for sessions) and back. */
-  toJSON() { const { order, oris, counts } = this.snapshot(); return { order: Array.from(order), oris: Array.from(oris), counts: Array.from(counts) }; }
+  toJSON() { const { order, oris, counts, circular, sampled } = this.snapshot(); return { circular: Array.from(circular), sampled, order: Array.from(order), oris: Array.from(oris), counts: Array.from(counts) }; }
 
-  restore({ order, oris, counts }) {
+  restore({ order, oris, counts, circular, sampled }) {
+    this.sampled = !!sampled;
     this.nFree = 0; this.nScaf = 0;
     for (let i = this.n - 1; i >= 0; i--) this.free[this.nFree++] = i;
     for (let k = 0, a = 0; k < counts.length; a += counts[k++]) {
       for (let i = 0; i < counts[k]; i++) { this.buf[i] = order[a + i]; this.ori[order[a + i]] = oris[a + i]; }
       this._write(this.buf, 0, counts[k], false, this._open());
       this._close();
+      this.circ[this.cur] = counts[k] >= 3 && circular?.[k] ? 1 : 0;
     }
   }
 }

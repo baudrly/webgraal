@@ -14,6 +14,7 @@
     "test:ui": "node test/ui/smoke.mjs"
   },
   "dependencies": {
+    "fflate": "^0.8.4",
     "h5wasm": "^0.11.1",
     "ws": "^8.18.0"
   },
