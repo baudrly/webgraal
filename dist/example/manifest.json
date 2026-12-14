@@ -1,0 +1,27 @@
+{
+ "note": "Simulated example: 4 chromosomes, 1.1 Mb, cut into contigs with 6 % chimeras.",
+ "data": [
+  "fragments_list.txt",
+  "abs_fragments_contacts_weighted.txt",
+  "assembly.fa"
+ ],
+ "opts": {
+  "binBp": 0,
+  "fragsPerBin": 2,
+  "covZ": 0
+ },
+ "evidence": [
+  {
+   "name": "genetic_map.tsv",
+   "kind": "map"
+  },
+  {
+   "name": "optical.placements.tsv",
+   "kind": "optical"
+  },
+  {
+   "name": "transcripts.paf",
+   "kind": "paf"
+  }
+ ]
+}

@@ -1,0 +1,247 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>instaGRAAL web</title>
+<meta name="claude:search" content="instaGRAAL web is a Hi-C genome scaffolder that runs in the browser. You simulate a fragmented genome or load your own contact files, start scaffolding, and watch contigs get ordered and oriented into chromosome-scale scaffolds. It shows a live contact map heatmap with a 3D relief mode, a glowing 3D fold of the contact graph, a scaffold ribbon and convergence charts on a dark indigo interface. Also known as a Hi-C scaffolding tool, proximity ligation assembly, genome assembly viewer, MCMC scaffolder.">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link href="https://fonts.googleapis.com/css2?family=Bricolage+Grotesque:opsz,wght@12..96,400;12..96,600;12..96,700&family=Instrument+Sans:wght@400;500;600&display=swap" rel="stylesheet">
+<style>
+/* Plan: indigo-plum instrument panel. The contact map and the 3D fold are the only loud things; everything else is quiet type on two surface tones. */
+:root{--bg:#1b1638;--surface:#241e48;--raised:#2e2759;--line:#3f3670;--ink:#ede9ff;--muted:#a69fcb;--amber:#ffb84d;--mint:#5ee6c5;--rose:#ff6f91;
+  --display:"Bricolage Grotesque","Instrument Sans",system-ui,sans-serif;--body:"Instrument Sans",system-ui,-apple-system,"Segoe UI",sans-serif}
+*{box-sizing:border-box}
+html,body{margin:0;background:var(--bg);color:var(--ink);font:14px/1.45 var(--body);-webkit-font-smoothing:antialiased}
+h1,h2,h3,p,figure{margin:0}
+button,input,select,textarea{font:inherit;color:inherit}
+:focus-visible{outline:2px solid var(--mint);outline-offset:2px}
+[hidden]{display:none!important}
+@media (prefers-reduced-motion:reduce){*,*::before,*::after{animation:none!important;transition:none!important}}
+</style>
+</head>
+<body>
+
+<style>
+.top{display:flex;align-items:baseline;gap:20px;padding:14px 22px 10px;flex-wrap:wrap}
+.top h1{font:700 26px/1 var(--display);letter-spacing:-0.02em}
+.top p{color:var(--muted);flex:1;min-width:200px}
+.chip{display:inline-flex;align-items:center;gap:8px;padding:4px 12px;border:1px solid var(--line);border-radius:99px;color:var(--muted);font-size:13px}
+.chip i{width:8px;height:8px;border-radius:50%;background:var(--mint)}
+.chip[data-state=busy] i{background:var(--amber)}
+.chip[data-state=off] i{background:var(--rose)}
+</style>
+<header class="top">
+  <h1>instaGRAAL web</h1>
+  <p id="summary">Hi-C scaffolding in your browser. Preparing a simulated genome.</p>
+  <span class="chip" id="chip" data-state="busy"><i></i><span id="chipText">Starting</span></span>
+</header>
+
+<style>
+.app{display:grid;grid-template-columns:300px minmax(0,1fr);gap:16px;padding:0 22px 22px;align-items:start}
+.rail{display:grid;gap:12px}
+.card{background:var(--surface);border-radius:14px;padding:14px 16px}
+.card h2{font:600 16px/1.2 var(--display);margin-bottom:10px}
+.field{display:grid;grid-template-columns:1fr 92px;align-items:center;gap:8px;margin:6px 0}
+.field label{color:var(--muted)}
+.field input[type=number],.field input[type=text],.field select,.wide{width:100%;background:var(--bg);border:1px solid var(--line);border-radius:8px;padding:5px 8px}
+.check{display:flex;gap:8px;align-items:center;margin:8px 0;color:var(--muted)}
+.check input{accent-color:var(--amber);width:16px;height:16px}
+.seg{display:grid;grid-auto-flow:column;grid-auto-columns:1fr;background:var(--bg);border-radius:9px;padding:3px;margin-bottom:10px}
+.seg button{border:0;background:none;border-radius:7px;padding:5px 8px;cursor:pointer;color:var(--muted)}
+.seg button[aria-pressed=true]{background:var(--raised);color:var(--ink)}
+.btn{border:1px solid var(--line);background:var(--raised);border-radius:9px;padding:7px 12px;cursor:pointer}
+.btn:hover{border-color:var(--muted)}
+.btn:disabled{opacity:.45;cursor:default}
+.btn.go{background:var(--amber);border-color:var(--amber);color:#2a1a05;font-weight:600;width:100%;padding:10px 12px;font-size:15px}
+.row{display:flex;gap:8px;flex-wrap:wrap;margin-top:10px}
+.row .btn{flex:1}
+.hint{color:var(--muted);font-size:13px;margin:6px 0 0}
+.drop{border:1.5px dashed var(--line);border-radius:10px;padding:14px;text-align:center;color:var(--muted);cursor:pointer;display:block}
+.drop.over{border-color:var(--amber);color:var(--ink)}
+#fileList{margin:8px 0 0;padding:0;list-style:none;font-size:13px;color:var(--muted);overflow-wrap:anywhere}
+#evList{margin:0 0 10px;padding:0;list-style:none;display:grid;gap:8px}
+#evList li{display:grid;grid-template-columns:18px 1fr 58px 24px;gap:8px;align-items:center}
+#evList input[type=checkbox]{accent-color:var(--amber);width:16px;height:16px;margin:0}
+#evList input[type=number]{width:100%;background:var(--bg);border:1px solid var(--line);border-radius:8px;padding:4px 6px}
+#evList b{font-weight:500;display:block;overflow-wrap:anywhere}
+#evList small{color:var(--muted);font-size:12px;display:block}
+#evList button{border:0;background:none;color:var(--muted);cursor:pointer;font-size:16px;padding:0}
+#evList button:hover{color:var(--rose)}
+#progress{height:4px;border-radius:2px;background:var(--bg);overflow:hidden;margin-top:10px}
+#progress i{display:block;height:100%;width:0;background:var(--mint)}
+#progress.spin i{width:35%;animation:slide 1.1s linear infinite}
+@keyframes slide{from{margin-left:-35%}to{margin-left:100%}}
+</style>
+<main class="app">
+<aside class="rail">
+  <section class="card" id="dataCard">
+    <h2>Data</h2>
+    <div class="seg" role="group" aria-label="Data source">
+      <button id="srcSim" aria-pressed="true">Simulated</button><button id="srcFiles" aria-pressed="false">Your files</button>
+    </div>
+    <div id="simPane">
+      <div class="field"><label for="sChr">Chromosomes</label><input id="sChr" type="number" min="1" max="60" value="6"></div>
+      <div class="field"><label for="sBins">Bins per chromosome</label><input id="sBins" type="number" min="20" max="5000" value="300"></div>
+      <div class="field"><label for="sCtg">Mean contig size, bins</label><input id="sCtg" type="number" min="1" max="500" value="12"></div>
+      <div class="field"><label for="sDepth">Contacts between neighbours</label><input id="sDepth" type="number" min="1" max="500" value="40"></div>
+      <div class="field"><label for="sChim">Chimeric contigs, %</label><input id="sChim" type="number" min="0" max="50" value="5"></div>
+      <label class="check"><input id="sMap" type="checkbox">Add a genetic map</label>
+      <label class="check"><input id="sOptical" type="checkbox">Add optical maps</label>
+      <label class="check"><input id="sRna" type="checkbox">Add transcript alignments</label>
+      <div class="row"><button class="btn" id="simulate">Simulate genome</button></div>
+      <p class="hint">Simulated data. The true chromosomes are known, so accuracy is measured exactly. Lower the contacts to 4 to see what the extra evidence buys.</p>
+    </div>
+    <div id="filePane" hidden>
+      <label class="drop" id="drop">Drop files here or choose them<input id="files" type="file" multiple hidden></label>
+      <ul id="fileList"></ul>
+      <textarea class="wide" id="paths" rows="3" placeholder="Or paths on the server, one per line" hidden></textarea>
+      <div class="field"><label for="binKb">Bin size, kb</label><input id="binKb" type="number" min="1" value="100"></div>
+      <div class="field"><label for="binFrags">or fragments per bin</label><input id="binFrags" type="number" min="0" value="0"></div>
+      <div class="field"><label for="covZ">Low-coverage cut, σ</label><input id="covZ" type="number" min="0" step="0.5" value="3"></div>
+      <div class="row"><button class="btn" id="load" disabled>Load files</button><button class="btn" id="example" hidden>Load the example</button></div>
+      <div class="field" id="refineRow" hidden><label for="refineKb">Finer bins, kb</label><input id="refineKb" type="number" min="0.1" step="any" value="50"></div>
+      <div class="row" id="refineBtnRow" hidden style="margin-top:0"><button class="btn" id="rebin">Re-bin and keep the layout</button></div>
+      <p class="hint">Takes fragments_list.txt with abs_fragments_contacts_weighted.txt, a .pairs file, a .cool or .mcool, or text from cooler dump --join. Add the FASTA to export sequences. Files stay on this computer unless you pick a server below.</p>
+    </div>
+    <div id="progress" hidden><i></i></div>
+    <p class="hint" id="progressText" hidden></p>
+  </section>
+
+  <section class="card">
+    <h2>Other evidence</h2>
+    <ul id="evList"></ul>
+    <label class="drop" id="evDrop">Add maps or alignments<input id="evFiles" type="file" multiple hidden></label>
+    <div class="field" style="grid-template-columns:auto 1fr"><label for="evKind">Read as</label>
+      <select id="evKind"><option value="">Decide from the file name</option><option value="map">Genetic map or reference placements</option><option value="optical">Optical map placements</option><option value="xmap">Bionano XMAP with key file</option><option value="paf">PAF alignments</option><option value="links">Link table</option></select></div>
+    <p class="hint">Genetic maps (contig, pos, lg, cM), optical maps (.xmap with its key, or a placement table), PAF of transcripts or long reads against the contigs, PAF of contigs against a related genome, or a table of linked positions. Strength 1 weighs like the Hi-C signal between two adjacent bins.</p>
+  </section>
+
+  <section class="card">
+    <h2>Scaffolding</h2>
+    <button class="btn go" id="run" disabled>Start scaffolding</button>
+    <div class="row"><button class="btn" id="reset" disabled>Reset layout</button><button class="btn" id="polish" disabled title="Undo single-bin flips and insertions that contradict the original contigs">Polish</button></div>
+    <div class="field" style="margin-top:12px"><label for="pSweeps">Sweeps</label><input id="pSweeps" type="number" min="1" max="1000" value="30"></div>
+    <div class="field"><label for="pCand">Partners tried per bin</label><input id="pCand" type="number" min="1" max="12" value="4"></div>
+    <div class="field"><label for="pHorizon">Contact horizon, bins</label><input id="pHorizon" type="number" min="4" max="512" value="32"></div>
+    <div class="field"><label for="pT0">Start temperature</label><input id="pT0" type="number" min="0.01" step="0.1" value="1"></div>
+    <div class="field"><label for="pT1">End temperature</label><input id="pT1" type="number" min="0.001" step="0.01" value="0.05"></div>
+    <div class="field"><label for="pSeed">Random seed</label><input id="pSeed" type="number" min="0" value="1"></div>
+    <label class="check"><input id="pRefit" type="checkbox" checked>Re-estimate the contact law each sweep</label>
+    <label class="check"><input id="pPolish" type="checkbox" checked>Polish single-bin errors when finished</label>
+    <label class="check"><input id="pExplode" type="checkbox">Start from single bins, ignoring contigs</label>
+  </section>
+
+  <section class="card">
+    <h2>Compute</h2>
+    <div class="seg" role="group" aria-label="Where to compute">
+      <button id="beLocal" aria-pressed="true">This browser</button><button id="beRemote" aria-pressed="false">A server</button>
+    </div>
+    <div id="remotePane" hidden>
+      <input class="wide" id="wsUrl" type="text" value="ws://localhost:8787" aria-label="Server address">
+      <div class="row"><button class="btn" id="connect">Connect</button></div>
+      <p class="hint">Run <code>npx instagraal-web serve</code> on a workstation or cloud machine, then open the page it serves. Pages hosted on claude.ai cannot reach other servers.</p>
+    </div>
+  </section>
+
+  <section class="card">
+    <h2>Results</h2>
+    <div class="row" style="margin-top:0">
+      <button class="btn" data-export="agp" disabled>AGP</button><button class="btn" data-export="info_frags" disabled>info_frags</button>
+      <button class="btn" data-export="fasta" disabled>FASTA</button><button class="btn" data-export="audit" disabled>Joins table</button><button class="btn" data-export="session" disabled>Session</button>
+    </div>
+    <div class="row"><label class="btn" style="text-align:center">Open session<input id="session" type="file" accept=".json,application/json" hidden></label></div>
+  </section>
+</aside>
+
+<style>
+.stage{display:grid;gap:12px;min-width:0}
+.views{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:12px}
+.panel{background:var(--surface);border-radius:14px;padding:12px;min-width:0}
+.panel header{display:flex;align-items:center;gap:10px;margin-bottom:10px;flex-wrap:wrap}
+.panel h2{font:600 16px/1.2 var(--display);flex:1}
+.panel .seg{margin:0;grid-auto-columns:auto}
+.host{position:relative;aspect-ratio:1;border-radius:10px;overflow:hidden;background:var(--bg);display:grid;place-items:center}
+.host canvas{display:block;touch-action:none}
+.host .over{position:absolute;inset:0;margin:auto;pointer-events:none}
+.host[data-mode=flat] canvas{cursor:crosshair}
+.panel figcaption{color:var(--muted);font-size:13px;margin-top:8px}
+.readout{display:grid;grid-template-columns:repeat(auto-fit,minmax(118px,1fr));gap:1px;background:var(--line);border-radius:14px;overflow:hidden}
+.readout div{background:var(--surface);padding:10px 14px}
+.readout dt{color:var(--muted);font-size:13px}
+.readout dd{margin:2px 0 0;font:600 21px/1.15 var(--display);font-variant-numeric:tabular-nums;white-space:nowrap}
+dl{margin:0}
+#ribbon{width:100%;height:246px;display:block}
+.charts{display:grid;grid-template-columns:repeat(auto-fit,minmax(230px,1fr));gap:12px}
+.charts h3{font:500 13px/1.3 var(--body);color:var(--muted);margin-bottom:4px}
+.charts canvas{width:100%;height:130px;display:block}
+#moves{display:grid;gap:5px;font-size:13px}
+#moves div{display:grid;grid-template-columns:52px 1fr 48px;gap:8px;align-items:center;color:var(--muted)}
+#moves i{display:block;height:8px;border-radius:0 4px 4px 0;background:#c4832a;min-width:1px}
+#moves b{font-weight:500;color:var(--ink);text-align:right;font-variant-numeric:tabular-nums}
+#joinsPanel .scroll{max-height:300px;overflow:auto}
+#joins{width:100%;border-collapse:collapse;font-size:13px;font-variant-numeric:tabular-nums}
+#joins th{position:sticky;top:0;background:var(--surface);text-align:left;font-weight:500;color:var(--muted);padding:4px 10px 6px 0;white-space:nowrap}
+#joins td{padding:4px 10px 4px 0;border-top:1px solid var(--line);white-space:nowrap}
+#joins td.num,#joins th.num{text-align:right}
+#joins .weak{color:var(--rose)}
+#joins .ok{color:var(--mint)}
+#joins button{border:1px solid var(--line);background:none;border-radius:6px;padding:1px 8px;cursor:pointer;margin-right:4px}
+#joins button:hover{border-color:var(--muted)}
+#tip{position:fixed;z-index:9;background:#0f0b24;border:1px solid var(--line);border-radius:8px;padding:6px 9px;font-size:13px;pointer-events:none;max-width:320px;white-space:pre-line}
+#toast{position:fixed;left:50%;bottom:22px;transform:translateX(-50%);background:var(--ink);color:#1b1638;border-radius:10px;padding:10px 16px;max-width:min(560px,90vw);z-index:10}
+#toast.bad{background:var(--rose)}
+@media (max-width:1000px){.app{grid-template-columns:1fr}.views{grid-template-columns:1fr}}
+</style>
+<section class="stage">
+  <div class="views">
+    <figure class="panel">
+      <header><h2>Contact map</h2>
+        <div class="seg" role="group" aria-label="Map style"><button id="mFlat" aria-pressed="true">Flat</button><button id="mRelief" aria-pressed="false">Relief</button></div>
+        <button class="btn" id="mReset">Fit</button></header>
+      <div class="host" id="mapHost" data-mode="flat"><canvas class="over" id="mapOver"></canvas></div>
+      <figcaption id="mapNote">Bins in current scaffold order, longest scaffold first. Scroll to zoom, drag to pan.</figcaption>
+    </figure>
+    <figure class="panel">
+      <header><h2>Contact fold</h2></header>
+      <div class="host" id="foldHost"></div>
+      <figcaption>Each dot is a stretch of sequence, pulled toward its strongest contacts. Lines join neighbours within a scaffold, and larger scaffolds gather into their own territory. A picture of the contact graph, not a predicted structure.</figcaption>
+    </figure>
+  </div>
+
+  <dl class="readout">
+    <div><dt>Sweep</dt><dd id="rSweep">–</dd></div>
+    <div><dt>Scaffolds</dt><dd id="rScaf">–</dd></div>
+    <div><dt>N50</dt><dd id="rN50">–</dd></div>
+    <div><dt>Longest</dt><dd id="rLong">–</dd></div>
+    <div><dt>Log-likelihood gain</dt><dd id="rScore">–</dd></div>
+    <div><dt>Bins per second</dt><dd id="rRate">–</dd></div>
+    <div id="rAccBox" hidden><dt>Correct adjacencies</dt><dd id="rAcc">–</dd></div>
+  </dl>
+
+  <figure class="panel">
+    <header><h2>Scaffolds</h2><span class="hint" id="ribbonNote" style="margin:0"></span></header>
+    <canvas id="ribbon"></canvas>
+  </figure>
+
+  <figure class="panel" id="joinsPanel">
+    <header><h2>Joins and breaks</h2><button class="btn" id="reconcile" hidden>Cut where a map disagrees</button></header>
+    <p class="hint" id="joinsNote" style="margin:0 0 8px">Runs when scaffolding pauses.</p>
+    <div class="scroll"><table id="joins"><thead></thead><tbody></tbody></table></div>
+  </figure>
+
+  <div class="charts">
+    <div class="panel"><h3>Log-likelihood gain by sweep</h3><canvas id="cScore"></canvas></div>
+    <div class="panel"><h3>Scaffold count by sweep</h3><canvas id="cScaf"></canvas></div>
+    <div class="panel"><h3>N50 by sweep, bp</h3><canvas id="cN50"></canvas></div>
+    <div class="panel" id="cAccBox" hidden><h3>Adjacency F1 against the simulated truth</h3><canvas id="cAcc"></canvas></div>
+    <div class="panel"><h3>Contact law: contacts per bin pair by distance, bp</h3><canvas id="cLaw"></canvas></div>
+    <div class="panel"><h3>Accepted moves</h3><div id="moves"></div></div>
+  </div>
+</section>
+</main>
+<div id="tip" hidden></div>
+<div id="toast" role="status" hidden></div>
+<!--APP-->
+</body>
+</html>

@@ -1,0 +1,25 @@
+{
+  "name": "instagraal-web",
+  "version": "2.1.0",
+  "description": "Browser-native Hi-C scaffolder with genetic-map, optical-map and transcript evidence: a GPU-free rewrite of instaGRAAL with exact incremental likelihoods, live 2D/3D views, a static GitHub Pages build and an optional Node backend.",
+  "type": "module",
+  "license": "MIT",
+  "bin": {
+    "instagraal-web": "server/cli.mjs"
+  },
+  "scripts": {
+    "build": "node build.mjs",
+    "test": "node --test test/*.test.mjs",
+    "serve": "node server/server.mjs",
+    "test:ui": "node test/ui/smoke.mjs"
+  },
+  "dependencies": {
+    "h5wasm": "^0.11.1",
+    "ws": "^8.18.0"
+  },
+  "devDependencies": {
+    "esbuild": "^0.28.0",
+    "playwright": "^1.66.0",
+    "three": "^0.170.0"
+  }
+}
